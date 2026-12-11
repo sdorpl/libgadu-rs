@@ -1,0 +1,58 @@
+# Usługi HTTP sieci GG w gadu
+
+Żądania jak w kliencie GG na Androida 4.39.16 (interfejsy usług i adresy z analizy klienta). Moduł
+[`services`](../src/services/mod.rs) buduje `HttpRequest`, program wysyła je przez HTTPS (z funkcją
+`tokio` – `net::https`). Token z sesji (`Event::AccessToken`) idzie w nagłówku
+`Authorization: IMToken <token>` **tylko przez HTTPS**; `net::http` odmawia wysłania go zwykłym HTTP.
+Dłuższe przebiegi mają śledzenie bez wejścia/wyjścia: `roulette::Roulette`, `drive::Share`.
+
+## Adresy i konfiguracja
+
+Klient pobiera publiczną konfigurację `https://configs.mpa.gg.pl/configs?platformType=mobile&platform=Android&…`
+(`services::config_request`). Format: `result.configs[0]`:
+
+- `apis.<usługa>.<pole>` – adresy, np. `avatars.res` (obrazki) i `avatars.url` (wysyłanie), `peeks.media`,
+  `authcenter.tokenUrl` (szablon `%USER%`) – `Urls::from_config` tłumaczy je na klucze klienta GG
+  (`avatarsDownloadUrl`…);
+- `iapps.authcenter.<język>` (brak – `en`) – strony konta: `editProfileUrl` (szablon `%TOKEN%`, `%UIN%`),
+  `registrationUrl`, `remindPasswordUrl`, `englandMigrationUrl` (`%UIN%`), regulamin, prywatność;
+- `iapps.babilon` – potwierdzanie telefonu i synchronizacja książki adresowej (włączone, odstęp),
+  `iapps.wosp`, `apis.minfo.version.minimal`, `reviewDelayDays`, `ggPremiumBenefits` –
+  `ClientSettings::from_config`.
+
+`Urls::default()` ma wartości z konfiguracji wbudowanej w klienta (`assets/configurator.json`) i adresy
+stałe w jego kodzie (`premium-api.gg.pl`, `mobile.gadu-gadu.pl`, `login.gg.pl`).
+
+## Usługi
+
+Stan: **serwer** – sprawdzone na prawdziwym serwerze (przez dodatek Hejka GG); **klient** – tylko z analizy.
+
+| Moduł | Usługa | Co | Stan |
+|-------|--------|----|------|
+| `roulette` | `vegas.mpa.gg.pl` | losowanie rozmówcy: żądanie (`lat`, `lng`, `gender`, `age_ranges[]`), odmowy (`appStatus` 201 limit, 202 konto zawieszone, 203 wersja, 401 token), wynik ze zdarzenia sesji `vegas/roulette_result` (numer tekstem), **`Roulette`** – cały przebieg: wynik przed odpowiedzią HTTP, cudze losowania pomijane, 30 s bez wyniku – nikogo, anulowanie | serwer (bez położenia) |
+| `premium` | `premium-api.gg.pl` | **stan GG Premium**: `GET /v1/gg/ggPremiumStatus/<numer>` → `ggPremiumActive`, `ggPremiumEndTime` | klient |
+| `premium` | `passer.mpa.gg.pl` | limit GG Premium `POST pass/ggpremiumLimit/gg/pl:<numer>` (`step`; odpowiedź bez interpretacji) | klient |
+| `premium` | konfiguracja | korzyści GG Premium (`ggPremiumBenefits`) | klient |
+| `drive` | `drive.mpa.gg.pl` | **Dysk GG**: wysłanie pliku/głosówki do `OUTBOX`, publiczny odnośnik, **`Share`** – wysłanie → odnośnik → (program) wiadomość; brak miejsca (507); załączniki wiadomości (`parse_attachment`: rodzaj, odnośnik, nazwa, rozmiar, bezpośrednie pobranie, głosówka, możliwość zapisu na Dysku); pobranie z `directDownloadLink` | klient (401 bez tokenu – serwer) |
+| `account` | `login.mpa.gg.pl`, `login.gg.pl` | jednorazowy kod i zalogowana strona konta (`profile`, `restore`, `migration`), strona migracji, rejestracji i przypomnienia hasła z konfiguracji | kod – serwer (411 bez `Content-Length`) |
+| `account` | `login.mpa.gg.pl` | zakładanie konta `/api/account`, kod potwierdzenia, potwierdzenie z reCAPTCHA, telefon (`addPhone`, `confirmPhone`), potwierdzanie numeru telefonu `/users/gg/pl:<numer>/channels/phoneNumber/…` | klient; host `/api/account` przyjęty jak centrum logowania |
+| `profile` | `pubdir.mpa.gg.pl` | wizytówka, wyszukiwanie (`features=statusAIBot`, `uins[]`, `limit`, `withRestricted`), **edycja profilu** `PUT /persons/user,<numer>` (scalenie ze świeżym odczytem) | klient (Hejka GG 3.7: serwer testowy) |
+| `profile` | `avatars.mpa.gg.pl`, `avatars.gg.pl` | awatar: `PUT`/`DELETE`, obrazek `/<numer>/s,<szer>x<wys>` albo `s,big` | odczyt – serwer; zapis – klient |
+| `contacts` | `contacter.mpa.gg.pl` | lista kontaktów (wersje `x-contactlist-version`), zmiany, usuwanie, eksport książki adresowej (gzip) | klient |
+| `contacts` | `invitations.mpa.gg.pl` | zaproszenia do GG | klient |
+| `misc` | `aol.mpa.gg.pl` | archiwum rozmów: indeks, rozmowy, rozmówcy, wyszukiwanie, ostatnie wiadomości, usuwanie | klient |
+| `misc` | `conversations.mpa.gg.pl` | ostatnie rozmowy | klient |
+| `misc` | `notifications…`, `notification-center.gg.pl`, `mobile.gadu-gadu.pl` | stan powiadomień, szablony, centrum powiadomień, potwierdzenie push | klient |
+| `misc` | `nemesis.mpa.gg.pl` | zgłoszenie nadużycia (kategorie SPAM, CONTENT, PROFILE, OTHER; treść JSON od programu – nazw pól nie odtworzono) | klient |
+| `misc` | `dictionaries.gg.pl`, `account-settings.mpa.gg.pl`, `peeks.mpa.gg.pl`, `i.gg.pl/peeks`, `gallery.gg.pl`, `login.gg.pl` | słowniki, ustawienia konta (sloty), podglądy odnośników i pomniejszone obrazki, galeria zdjęć profilu (multipart), podpowiedzi miast | klient |
+| `misc` | `vc.gg.pl` | rozmowa wideo – dane startu do `CliUserApp` (`type`, `roomName`, `roomPassword`; w kliencie 4.39.16 jeszcze z wartościami zastępczymi) | klient |
+
+## Czego nie ma
+
+- reklamy, płatności (Google Play, zakup GG Premium), wyszukiwarka GIF-ów (klucz usługi zewnętrznej),
+  wysyłanie dzienników klienta, analityka – klucze usług zewnętrznych nie są zapisywane ani używane;
+- usługi tylko z adresem w konfiguracji, bez interfejsu w kliencie 4.39.16: gry (`p2p-games`,
+  `sfgames.mpa.gg.pl`), `extapps`, `life`, `preferences`, `music`, `radio`, `pusher`, `minfo` –
+  `Urls` przechowuje ich adresy, ale żądań nie ma, bo nie ma ich wzoru;
+- monety za reklamy w losowaniu (`rouletteMaxCoinsAmount`) i limit wiadomości z reklamami
+  (`chatLimit`) – mechanizmy reklamowe klienta.

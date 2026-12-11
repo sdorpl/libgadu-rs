@@ -1,0 +1,23 @@
+[package]
+name = "gadu"
+description = "Protokół Gadu-Gadu (GG 11) i usługi HTTP sieci GG – przepisana na Rust libgadu z uzupełnieniami libgadu-hejka i klienta GG na Androida"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "LGPL-2.1-or-later"
+publish = false
+
+[dependencies]
+flate2 = "1"
+serde_json = "1"
+tokio = { version = "1", optional = true, features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["tls12", "ring"] }
+webpki-roots = { version = "1", optional = true }
+
+[features]
+default = []
+# Warstwa sieciowa: hub, połączenie TLS z serwerem GG, klient HTTPS usług (tokio + rustls).
+tokio = ["dep:tokio", "dep:tokio-rustls", "dep:webpki-roots"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros"] }

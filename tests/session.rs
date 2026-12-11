@@ -1,0 +1,302 @@
+//! Sesja z serwerem w pamięci: przebieg jak w kliencie GG na Androida.
+
+use gadu::messages::{self as msg, MAGIC_XOR};
+use gadu::packet::{Decoder, Packet, client, proto_uin, server};
+use gadu::proto::{Message, Writer};
+use gadu::session::{ConnectionError, PING_WATCHDOG_MS, Phase, RECONNECT_FIRST_MS};
+use gadu::{Action, Config, Event, Session, status};
+
+fn frame(kind: u32, body: &[u8]) -> Vec<u8> {
+    gadu::session::frame(kind, body)
+}
+
+/// Pakiety wysłane przez sesję od ostatniego wywołania (pozostałe akcje – osobno).
+fn drain(s: &mut Session) -> (Vec<Packet>, Vec<Action>) {
+    let mut d = Decoder::default();
+    let mut other = Vec::new();
+    while let Some(a) = s.poll_action() {
+        match a {
+            Action::Send(b) => d.push(&b),
+            a => other.push(a),
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(p) = d.next_packet().unwrap() {
+        out.push(p);
+    }
+    (out, other)
+}
+
+fn events(s: &mut Session) -> Vec<Event> {
+    std::iter::from_fn(|| s.poll_event()).collect()
+}
+
+fn logged_in(contacts: Vec<(u32, u32)>) -> Session {
+    let mut cfg = Config::new(1234, "tajne");
+    cfg.installation_id = Some("inst".into());
+    cfg.uid = Some("dev".into());
+    cfg.contacts = contacts;
+    let mut s = Session::new(cfg);
+    s.set_status(u32::from(status::AVAIL), "opis", false, 0, 0);
+    let (_, a) = drain(&mut s);
+    let Action::HubRequest { url } = &a[0] else {
+        panic!("{a:?}")
+    };
+    assert!(url.ends_with("&tls2=1&version=Wasky%27s%20GGProtocol%2FAndroid&fmnumber=1234"));
+    s.hub_reply(Ok("0 1 127.0.0.1:443 127.0.0.1"), 0);
+    let (_, a) = drain(&mut s);
+    assert_eq!(
+        a,
+        vec![Action::Connect {
+            host: "127.0.0.1".into(),
+            port: 443,
+            tls: true
+        }]
+    );
+    s.connected();
+    let mut w = Writer::default();
+    w.varint(1, 0x1234_5678)
+        .varint(2, u64::from(0x1234_5678 ^ MAGIC_XOR ^ 7));
+    s.receive(&frame(server::WELCOME_PROTO, &w.0), 1);
+    let (p, _) = drain(&mut s);
+    assert_eq!(p[0].kind, client::LOGIN);
+    let m = Message::parse(&p[0].body).unwrap();
+    assert_eq!(m.bytes(2), Some(&proto_uin(1234)[..]));
+    assert_eq!(m.int(4), Some(5));
+    assert_eq!(m.string(7).as_deref(), Some("Wasky's GGProtocol/Android"));
+    assert_eq!(m.int(8), Some(0x4004)); // dostępny z opisem + flaga opisu
+    assert_eq!(m.string(9).as_deref(), Some("opis"));
+    assert_eq!(m.int(21), Some(7));
+    assert_eq!(m.int(26), Some(431_234_510_420 | 0x20_0000)); // TLS
+    assert_eq!(m.int(27), Some(262_160));
+    assert_eq!(m.string(29).as_deref(), Some("inst"));
+    assert_eq!(m.string(34).as_deref(), Some("dev"));
+    assert_eq!(m.string(35).as_deref(), Some("tajne"));
+    let mut w = Writer::default();
+    w.varint(1, 0).varint(3, 1234).fixed32(4, 1000);
+    s.receive(&frame(server::LOGIN_OK, &w.0), 2);
+    assert!(s.is_online());
+    s
+}
+
+#[test]
+fn login_notify_and_messages() {
+    let mut s = logged_in(vec![(77, 3)]);
+    let (p, _) = drain(&mut s);
+    assert_eq!(p[0].kind, client::NOTIFY);
+    assert_eq!(
+        p[0].body,
+        msg::cli_notify(&[(gadu::packet::UserId::Uin(77), 3)])
+    );
+    let ev = events(&mut s);
+    assert!(ev.contains(&Event::LoggedIn {
+        uin: 1234,
+        server_time_ms: 1_000_000
+    }));
+
+    // wiadomość – zdarzenie i potwierdzenie rodzaju 1 z „zrozumiane”
+    let mut w = Writer::default();
+    w.bytes(1, &proto_uin(77))
+        .varint(2, 8)
+        .varint(3, 5)
+        .fixed32(4, 50)
+        .string(5, " hej ")
+        .fixed64(9, 900);
+    s.receive(&frame(server::TEXT, &w.0), 3);
+    let (p, _) = drain(&mut s);
+    assert_eq!(p[0].kind, client::ACK);
+    assert_eq!(p[0].body, msg::cli_ack(1, 5, true));
+    let Event::Message(t) = &events(&mut s)[0] else {
+        panic!()
+    };
+    assert_eq!(t.text.as_deref(), Some("hej"));
+    assert_eq!((t.mid, t.time_ms, t.own), (900, 50_000, false));
+    assert_eq!(s.config().last_known_msg_id, 900);
+
+    // pusta wiadomość – potwierdzenie z 0, bez zdarzenia
+    let mut w = Writer::default();
+    w.bytes(1, &proto_uin(77)).varint(2, 8).varint(3, 6);
+    s.receive(&frame(server::TEXT, &w.0), 3);
+    assert_eq!(drain(&mut s).0[0].body, msg::cli_ack(1, 6, false));
+    assert!(events(&mut s).is_empty());
+
+    // wysyłanie: numer 1 → flagi 0x08
+    let seq = s.send_text(77, "cześć").unwrap();
+    let (p, _) = drain(&mut s);
+    assert_eq!(p[0].kind, client::TEXT);
+    let m = Message::parse(&p[0].body).unwrap();
+    assert_eq!(
+        (m.int(2), m.int(3), m.string(5).as_deref()),
+        (Some(8), Some(u64::from(seq)), Some("cześć"))
+    );
+}
+
+#[test]
+fn acks_for_server_items() {
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    events(&mut s);
+    let mut w = Writer::default();
+    w.varint(1, 2)
+        .varint(2, 9)
+        .string(3, "{}")
+        .string(4, "vegas/roulette_result");
+    s.receive(&frame(server::EVENT, &w.0), 3);
+    let mut w = Writer::default();
+    w.varint(1, 2).varint(2, 11).varint(3, 0x7d).varint(4, 1);
+    s.receive(&frame(server::ERROR, &w.0), 3);
+    let mut w = Writer::default();
+    w.bytes(1, &proto_uin(5)).varint(3, 12).fixed64(7, 1);
+    s.receive(&frame(server::TEXT_DELETE, &w.0), 3);
+    let mut w = Writer::default();
+    w.bytes(1, &proto_uin(5))
+        .varint(3, 13)
+        .string(5, "f")
+        .varint(7, 10);
+    s.receive(&frame(server::MEDIA, &w.0), 3);
+    let acks: Vec<Vec<u8>> = drain(&mut s).0.into_iter().map(|p| p.body).collect();
+    assert_eq!(
+        acks,
+        vec![
+            msg::cli_ack(6, 9, true),
+            msg::cli_ack(5, 11, true),
+            msg::cli_ack(10, 12, true),
+            msg::cli_ack(9, 13, false)
+        ]
+    );
+    let ev = events(&mut s);
+    assert_eq!(ev.len(), 4);
+}
+
+#[test]
+fn dcc7_is_rejected_and_unknown_named() {
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    let mut body = 0x1122u64.to_le_bytes().to_vec();
+    body.extend_from_slice(&55u32.to_le_bytes());
+    body.extend_from_slice(&[0; 20]);
+    s.receive(&frame(server::DCC7_NEW, &body), 3);
+    let p = &drain(&mut s).0[0];
+    assert_eq!(p.kind, client::DCC7_REJECT);
+    assert_eq!(&p.body[..4], &55u32.to_le_bytes());
+    assert_eq!(&p.body[4..12], &0x1122u64.to_le_bytes());
+    assert_eq!(&p.body[12..], &6u32.to_le_bytes());
+    events(&mut s);
+    s.receive(&frame(0x53, &[]), 3);
+    assert_eq!(
+        events(&mut s),
+        vec![Event::Unknown {
+            kind: 0x53,
+            name: Some("SRV_CONFERENCE_CLOSED")
+        }]
+    );
+}
+
+#[test]
+fn ping_watchdog_and_reconnect() {
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    events(&mut s);
+    s.ping(10_000);
+    assert_eq!(drain(&mut s).0[0].kind, client::PING);
+    s.tick(10_000 + PING_WATCHDOG_MS - 1);
+    assert!(drain(&mut s).1.is_empty());
+    s.tick(10_000 + PING_WATCHDOG_MS);
+    assert_eq!(drain(&mut s).1, vec![Action::Disconnect]);
+    s.disconnected(Some("zamknięte".into()), 60_000);
+    assert_eq!(s.phase(), Phase::Offline);
+    let ev = events(&mut s);
+    assert_eq!(
+        ev,
+        vec![Event::Disconnected {
+            error: Some(ConnectionError::Connection("zamknięte".into())),
+            reconnect_in_ms: Some(RECONNECT_FIRST_MS)
+        }]
+    );
+    // Po 5 s – ponownie, z zapamiętanym serwerem i stanem „bez zmiany”.
+    s.tick(60_000 + RECONNECT_FIRST_MS);
+    assert!(matches!(drain(&mut s).1[0], Action::Connect { .. }));
+    s.connected();
+    s.receive(&frame(server::WELCOME, &1u32.to_le_bytes()), 70_000);
+    let m = drain(&mut s).0.remove(0);
+    let login = Message::parse(&m.body).unwrap();
+    assert_eq!(login.int(8), Some(0x2404)); // KEEP_FLAGS | dostępny z opisem (stan docelowy)
+    assert_eq!(login.int(9), None);
+    assert_eq!(login.int(21), None);
+    // Powitanie zeruje odstęp (5 s); zerwanie przed powitaniem – odstęp podwojony.
+    s.disconnected(None, 80_000);
+    let ev = events(&mut s);
+    assert!(ev.contains(&Event::Disconnected {
+        error: None,
+        reconnect_in_ms: Some(RECONNECT_FIRST_MS)
+    }));
+    s.tick(80_000 + RECONNECT_FIRST_MS);
+    drain(&mut s);
+    s.disconnected(Some("x".into()), 90_000);
+    let ev = events(&mut s);
+    assert!(matches!(
+        ev.last(),
+        Some(Event::Disconnected {
+            reconnect_in_ms: Some(10_000),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn logout_and_login_failure() {
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    s.set_status(u32::from(status::NOT_AVAIL), "pa", false, 0, 100);
+    let (p, a) = drain(&mut s);
+    assert_eq!(p[0].kind, client::STATUS_CHANGE);
+    assert!(a.is_empty());
+    s.tick(100 + gadu::session::LOGOUT_DELAY_MS);
+    assert_eq!(drain(&mut s).1, vec![Action::Disconnect]);
+    s.disconnected(None, 2000);
+    assert!(events(&mut s).iter().any(|e| matches!(
+        e,
+        Event::Disconnected {
+            reconnect_in_ms: None,
+            ..
+        }
+    )));
+
+    // Odmowa logowania – bez ponawiania.
+    let mut cfg = Config::new(1, "x");
+    cfg.server = Some(("h".into(), 1, false));
+    let mut s = Session::new(cfg);
+    s.set_status(u32::from(status::AVAIL), "", false, 0, 0);
+    drain(&mut s);
+    s.connected();
+    s.receive(&frame(server::WELCOME, &[1, 0, 0, 0]), 0);
+    drain(&mut s);
+    let mut w = Writer::default();
+    w.varint(1, 3);
+    s.receive(&frame(server::LOGIN_FAILED_PROTO, &w.0), 0);
+    assert_eq!(drain(&mut s).1, vec![Action::Disconnect]);
+    s.disconnected(None, 0);
+    let ev = events(&mut s);
+    assert!(ev.contains(&Event::LoginFailed { reason: 3 }));
+    assert!(ev.contains(&Event::Disconnected {
+        error: None,
+        reconnect_in_ms: None
+    }));
+}
+
+#[test]
+fn hub_errors_schedule_retry() {
+    let mut s = Session::new(Config::new(9, "x"));
+    s.set_status(u32::from(status::AVAIL), "", false, 0, 0);
+    drain(&mut s);
+    s.hub_reply(Ok("notoperating"), 0);
+    assert_eq!(
+        events(&mut s),
+        vec![Event::Disconnected {
+            error: Some(ConnectionError::HubNotOperating),
+            reconnect_in_ms: Some(5000)
+        }]
+    );
+    s.tick(5000);
+    assert!(matches!(drain(&mut s).1[0], Action::HubRequest { .. }));
+}
