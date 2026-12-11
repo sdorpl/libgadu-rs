@@ -2,7 +2,7 @@
 
 Biblioteka protokołu **Gadu-Gadu (GG 11)** w Ruście. Obsługa protokołu odtworzona 1:1 z zachowania
 klienta GG na Androida 4.39.16 (analiza zdekompilowanego klienta – tylko fakty o protokole, kod własny),
-z uzupełnieniami znanymi z libgadu i forka C `libgadu-hejka`. Licencja **LGPL-2.1-or-later** (`LICENSE`).
+z uzupełnieniami znanymi z libgadu. Licencja **LGPL-2.1-or-later** (`LICENSE`).
 
 - **Rdzeń bez wejścia/wyjścia** – `Session`: program podaje bajty, czas i odpowiedzi, dostaje akcje
   (hub, połączenie, wysłanie) i zdarzenia. Buduje się także do `wasm32-unknown-unknown`.

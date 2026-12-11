@@ -1,6 +1,6 @@
 [package]
 name = "gadu"
-description = "Protokół Gadu-Gadu (GG 11) i usługi HTTP sieci GG – przepisana na Rust libgadu z uzupełnieniami libgadu-hejka i klienta GG na Androida"
+description = "Protokół Gadu-Gadu (GG 11) i usługi HTTP sieci GG – zachowanie klienta GG na Androida, uzupełnienia z libgadu"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"

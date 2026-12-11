@@ -144,4 +144,4 @@ o nazwę). Biblioteka sprawdza CRC32 i limit 4 MiB, przyjmuje tylko obrazki zapo
 Klient GG na Androida nie używa – więc nie ma tu – logowania skrótem SHA-1 (`GG105Login`), `USERLIST100`
 (lista – przez HTTP, [`USLUGI.md`](USLUGI.md)), katalogu `PUBDIR50` (katalog – przez HTTP), starych wersji
 protokołu, połączeń bezpośrednich DCC, `XHTML` w wysyłanych wiadomościach (pole 6 jest tylko czytane).
-Te elementy ma fork C `libgadu-hejka`.
+Te elementy ma libgadu.

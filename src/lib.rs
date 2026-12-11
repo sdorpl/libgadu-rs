@@ -2,7 +2,7 @@
 //!
 //! Obsługa protokołu GG odtworzona 1:1 z zachowania klienta GG na Androida 4.39.16
 //! (analiza zdekompilowanego klienta – tylko fakty o protokole, kod własny), z uzupełnieniami
-//! z libgadu i forka libgadu-hejka. Opis – `README.md` i `docs/`.
+//! z libgadu. Opis – `README.md` i `docs/`.
 //!
 //! - [`session`] – sesja bez wejścia/wyjścia (hub, logowanie, wiadomości, konferencje,
 //!   potwierdzenia, ponawianie, ping);
