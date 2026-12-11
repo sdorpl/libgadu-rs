@@ -40,8 +40,8 @@ cargo clippy --all-targets --features tokio -- -D warnings
 cargo build --target wasm32-unknown-unknown   # rdzeń bez tokio
 ```
 
-Testy nie łączą się z serwerami GG. Biblioteka nie była jeszcze uruchomiona na prawdziwym serwerze –
-opis pakietów sprawdził tam dodatek Hejka GG (inna implementacja).
+Testy nie łączą się z serwerami GG. Na prawdziwym serwerze sprawdzono (2026-12-11) logowanie, sesję,
+losowanie rozmówcy i usługi do odczytu – szczegóły w `docs/`.
 
 ## Pochodzenie kodu
 
@@ -51,3 +51,15 @@ opis pakietów sprawdził tam dodatek Hejka GG (inna implementacja).
 
 Zależności: `flate2`, `serde_json`; z funkcją `tokio` – `tokio`, `tokio-rustls` (backend ring),
 `webpki-roots`.
+
+## Próba na prawdziwym serwerze
+
+Tylko numerem testowym; hasło wyłącznie w środowisku procesu (nie w plikach ani w dzienniku):
+
+```bash
+GG_UIN=… GG_PASSWORD=… cargo run --features tokio --example live          # logowanie, usługi do odczytu
+GG_UIN=… GG_PASSWORD=… GG_ROULETTE=1 cargo run --features tokio --example live   # i jedno losowanie
+```
+
+Program nie wysyła wiadomości i niczego nie zmienia na koncie, ale potwierdza wiadomości zaległe, które
+serwer dośle przy logowaniu.

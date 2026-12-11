@@ -5,9 +5,12 @@ Opis zachowania, które biblioteka odtwarza 1:1 z klienta GG na Androida 4.39.16
 i komunikaty protobuf `GGProtos`). Z dekompilacji wzięto tylko fakty o protokole – numery pakietów
 i pól, typy, kolejność kroków, stałe; kod jest własny. Usługi HTTP – [`USLUGI.md`](USLUGI.md).
 
-Stan sprawdzenia: przebieg logowania, wiadomości, `IMTOKEN`, zdarzenia i losowanie rozmówcy działają
-na prawdziwym serwerze w dodatku Hejka GG (ten sam opis pakietów, inna implementacja). Sama biblioteka
-jest sprawdzona testami (serwer w pamięci i przez TCP), **nie** na prawdziwym serwerze.
+Stan sprawdzenia: **prawdziwy serwer, numer testowy, 2026-12-11** (`examples/live.rs`): hub
+(`mobile.gadu-gadu.pl`, odpowiedź – serwer TLS na porcie 443), połączenie TLS, logowanie `CliLogin`
+z hasłem jawnym tekstem w TLS i odpowiedzią `SrvLoginOkGeneric`, `SrvAccessToken`, `SrvAccountSettings`,
+`STATUS80` z własnym numerem, `NOTIFY_REPLY80`, `USER_DATA`, informacja o konferencjach (pusta lista),
+wiadomości zaległe z potwierdzeniem, `MULTILOGON_INFO`, zdarzenie `SrvEvent` z wynikiem losowania,
+wylogowanie `CliStatusChange`. Reszta pakietów – tylko testy (serwer w pamięci i przez TCP).
 
 ## 1. Połączenie
 

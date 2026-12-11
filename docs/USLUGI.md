@@ -20,6 +20,9 @@ Klient pobiera publiczną konfigurację `https://configs.mpa.gg.pl/configs?platf
   `iapps.wosp`, `apis.minfo.version.minimal`, `reviewDelayDays`, `ggPremiumBenefits` –
   `ClientSettings::from_config`.
 
+Sprawdzone na serwerze (gadu, 2026-12-11): konfiguracja pobiera się bez tokenu, `Urls::from_config`
+czyta 36 adresów; od wbudowanych różnią się tylko końcowym „/” i adresem `iapps.wosp`.
+
 `Urls::default()` ma wartości z konfiguracji wbudowanej w klienta (`assets/configurator.json`) i adresy
 stałe w jego kodzie (`premium-api.gg.pl`, `mobile.gadu-gadu.pl`, `login.gg.pl`).
 
@@ -29,16 +32,16 @@ Stan: **serwer** – sprawdzone na prawdziwym serwerze (przez dodatek Hejka GG);
 
 | Moduł | Usługa | Co | Stan |
 |-------|--------|----|------|
-| `roulette` | `vegas.mpa.gg.pl` | losowanie rozmówcy: żądanie (`lat`, `lng`, `gender`, `age_ranges[]`), odmowy (`appStatus` 201 limit, 202 konto zawieszone, 203 wersja, 401 token), wynik ze zdarzenia sesji `vegas/roulette_result` (numer tekstem), **`Roulette`** – cały przebieg: wynik przed odpowiedzią HTTP, cudze losowania pomijane, 30 s bez wyniku – nikogo, anulowanie | serwer (bez położenia) |
-| `premium` | `premium-api.gg.pl` | **stan GG Premium**: `GET /v1/gg/ggPremiumStatus/<numer>` → `ggPremiumActive`, `ggPremiumEndTime` | klient |
+| `roulette` | `vegas.mpa.gg.pl` | losowanie rozmówcy: żądanie (`lat`, `lng`, `gender`, `age_ranges[]`), odmowy (`appStatus` 201 limit, 202 konto zawieszone, 203 wersja, 401 token), wynik ze zdarzenia sesji `vegas/roulette_result` (numer tekstem), **`Roulette`** – cały przebieg: wynik przed odpowiedzią HTTP, cudze losowania pomijane, 30 s bez wyniku – nikogo, anulowanie | **serwer – gadu 2026-12-11** (200, wynik zdarzeniem po kilku s) |
+| `premium` | `premium-api.gg.pl` | **stan GG Premium**: `GET /v1/gg/ggPremiumStatus/<numer>` → `ggPremiumActive`, `ggPremiumEndTime` (ms od 1970) | **serwer – gadu 2026-12-11** |
 | `premium` | `passer.mpa.gg.pl` | limit GG Premium `POST pass/ggpremiumLimit/gg/pl:<numer>` (`step`; odpowiedź bez interpretacji) | klient |
 | `premium` | konfiguracja | korzyści GG Premium (`ggPremiumBenefits`) | klient |
 | `drive` | `drive.mpa.gg.pl` | **Dysk GG**: wysłanie pliku/głosówki do `OUTBOX`, publiczny odnośnik, **`Share`** – wysłanie → odnośnik → (program) wiadomość; brak miejsca (507); załączniki wiadomości (`parse_attachment`: rodzaj, odnośnik, nazwa, rozmiar, bezpośrednie pobranie, głosówka, możliwość zapisu na Dysku); pobranie z `directDownloadLink` | klient (401 bez tokenu – serwer) |
-| `account` | `login.mpa.gg.pl`, `login.gg.pl` | jednorazowy kod i zalogowana strona konta (`profile`, `restore`, `migration`), strona migracji, rejestracji i przypomnienia hasła z konfiguracji | kod – serwer (411 bez `Content-Length`) |
+| `account` | `login.mpa.gg.pl`, `login.gg.pl` | jednorazowy kod i zalogowana strona konta (`profile`, `restore`, `migration`), strona migracji, rejestracji i przypomnienia hasła z konfiguracji | kod – **serwer – gadu 2026-12-11** |
 | `account` | `login.mpa.gg.pl` | zakładanie konta `/api/account`, kod potwierdzenia, potwierdzenie z reCAPTCHA, telefon (`addPhone`, `confirmPhone`), potwierdzanie numeru telefonu `/users/gg/pl:<numer>/channels/phoneNumber/…` | klient; host `/api/account` przyjęty jak centrum logowania |
-| `profile` | `pubdir.mpa.gg.pl` | wizytówka, wyszukiwanie (`features=statusAIBot`, `uins[]`, `limit`, `withRestricted`), **edycja profilu** `PUT /persons/user,<numer>` (scalenie ze świeżym odczytem) | klient (Hejka GG 3.7: serwer testowy) |
+| `profile` | `pubdir.mpa.gg.pl` | wizytówka, wyszukiwanie (`features=statusAIBot`, `uins[]`, `limit`, `withRestricted`), **edycja profilu** `PUT /persons/user,<numer>` (scalenie ze świeżym odczytem) | odczyt – **serwer – gadu 2026-12-11**; zapis – klient |
 | `profile` | `avatars.mpa.gg.pl`, `avatars.gg.pl` | awatar: `PUT`/`DELETE`, obrazek `/<numer>/s,<szer>x<wys>` albo `s,big` | odczyt – serwer; zapis – klient |
-| `contacts` | `contacter.mpa.gg.pl` | lista kontaktów (wersje `x-contactlist-version`), zmiany, usuwanie, eksport książki adresowej (gzip) | klient |
+| `contacts` | `contacter.mpa.gg.pl` | lista kontaktów (wersje `x-contactlist-version`), zmiany, usuwanie, eksport książki adresowej (gzip) | odczyt (200, JSON `result`) – **serwer – gadu 2026-12-11**; zapis – klient |
 | `contacts` | `invitations.mpa.gg.pl` | zaproszenia do GG | klient |
 | `misc` | `aol.mpa.gg.pl` | archiwum rozmów: indeks, rozmowy, rozmówcy, wyszukiwanie, ostatnie wiadomości, usuwanie | klient |
 | `misc` | `conversations.mpa.gg.pl` | ostatnie rozmowy | klient |

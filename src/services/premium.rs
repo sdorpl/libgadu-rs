@@ -2,7 +2,7 @@
 //!
 //! - **stan**: `GET https://premium-api.gg.pl/v1/gg/ggPremiumStatus/<numer>` (token usług;
 //!   adres stały w kliencie, w konfiguracji `gg-premium`) → JSON `ggPremiumActive` (bool)
-//!   i `ggPremiumEndTime` (liczba – koniec okresu; klient zapisuje ją bez przeliczania);
+//!   i `ggPremiumEndTime` (koniec okresu, ms od 1970 – sprawdzone na serwerze);
 //! - **limit**: `POST pass/ggpremiumLimit/gg/pl:<numer>` z polem `step` (usługa `passer`;
 //!   odpowiedź JSON – w analizie nie ustalono pól, biblioteka podaje ją bez zmian);
 //! - **korzyści**: lista z konfiguracji klienta (`ggPremiumBenefits`,
@@ -18,7 +18,7 @@ use super::{HttpRequest, Reply, Token, Urls, key};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Status {
     pub active: bool,
-    /// `ggPremiumEndTime` bez zmian (0 – brak).
+    /// `ggPremiumEndTime` – koniec okresu, ms od 1970 (0 – brak).
     pub end_time: i64,
 }
 

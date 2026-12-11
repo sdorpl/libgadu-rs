@@ -142,7 +142,8 @@ pub struct ContactStatus {
     pub remote_ip: u32,
     pub remote_port: u16,
     pub image_size: u8,
-    pub time: u32,
+    /// Flagi stanu (np. 0x40014 – jak w libgadu `gg_notify_reply80.flags`).
+    pub flags: u32,
     pub description: String,
 }
 
@@ -1237,8 +1238,8 @@ impl Session {
     }
 }
 
-/// Rekord stanu (`STATUS80`): numer, stan, funkcje, adres, port, rozmiar obrazka, 0,
-/// flagi, czas, długość opisu, opis.
+/// Rekord stanu (`STATUS80`): numer, stan, funkcje, adres, port (`u16`), rozmiar obrazka,
+/// bajt nieznany, flagi, długość opisu, opis.
 fn read_status(b: &[u8], at: usize) -> Option<(ContactStatus, usize)> {
     let dlen = le32(b, at + 24)? as usize;
     let d = b.get(at + 28..(at + 28).checked_add(dlen)?)?;
@@ -1250,7 +1251,7 @@ fn read_status(b: &[u8], at: usize) -> Option<(ContactStatus, usize)> {
             remote_ip: le32(b, at + 12)?,
             remote_port: le16(b, at + 16)?,
             image_size: *b.get(at + 18)?,
-            time: le32(b, at + 20)?,
+            flags: le32(b, at + 20)?,
             description: String::from_utf8_lossy(d).trim_end_matches('\0').to_owned(),
         },
         28 + dlen,
