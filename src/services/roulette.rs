@@ -4,10 +4,16 @@
 //! 1. `POST /roulettes/gg/pl:<numer>` z formularzem: `lat`, `lng` (klient GG – położenie;
 //!    opcjonalne, serwer przyjmuje bez nich), `gender` (1 – kobiety, 2 – mężczyźni, brak –
 //!    wszyscy), `age_ranges[]` = „od,do”.
-//! 2. Odpowiedź 200 `{"result":{"roulette_id":…}}` albo odmowa z `appStatus` (201 limit,
-//!    202 konto zawieszone, 203 za stara wersja), 401 – token nieważny.
+//! 2. Odpowiedź 200 `{"result":{"roulette_id":…}}`; 200 bez identyfikatora – błąd z kodem HTTP
+//!    (jak klient GG). Odmowa: kod `appStatus` z treści czyta klient GG tylko przy 403
+//!    (201 limit, 202 konto zawieszone, 203 za stara wersja, inny – „błąd <kod>”); inne kody
+//!    HTTP – sam kod; 401 – token nieważny.
 //! 3. Wynik przychodzi zdarzeniem sesji `SrvEvent` typu [`EVENT_TYPE`] – [`read_result`];
-//!    numer jest tekstem JSON. Może wyprzedzić odpowiedź HTTP.
+//!    numer jest tekstem JSON. Klient GG przyjmuje tylko wynik z `roulette_id` z odpowiedzi;
+//!    tu wynik, który wyprzedził odpowiedź, czeka na nią i liczy się, gdy identyfikatory się
+//!    zgadzają.
+//! 4. Bez wyniku po [`WAIT_MS`] **od wysłania żądania** – „nikogo nie znaleziono” (klient GG:
+//!    40 s od startu, równolegle z żądaniem); późniejsza odpowiedź i wynik przepadają.
 
 use serde_json::Value;
 
@@ -16,8 +22,8 @@ use super::{HttpRequest, Reply, Token, Urls, clean, json, key, number};
 pub const EVENT_TYPE: &str = "vegas/roulette_result";
 pub const AGE_MIN: u8 = 16;
 pub const AGE_MAX: u8 = 120;
-/// Bez wyniku po tylu ms – nikogo nie znaleziono (wartość własna).
-pub const WAIT_MS: u64 = 30_000;
+/// Bez wyniku po tylu ms od wysłania żądania – nikogo nie znaleziono (jak klient GG).
+pub const WAIT_MS: u64 = 40_000;
 const MAX_FIELD: usize = 300;
 const MAX_ID: usize = 128;
 
@@ -105,27 +111,35 @@ pub enum Refusal {
     Other { status: u16, code: Option<i64> },
 }
 
-/// Odpowiedź: przyjęte (identyfikator losowania) albo odmowa.
-pub fn read_reply(r: &Reply) -> Result<Option<String>, Refusal> {
+/// Odpowiedź: przyjęte (identyfikator losowania) albo odmowa. Jak klient GG: 2xx bez
+/// identyfikatora to błąd, `appStatus` liczy się tylko przy 403.
+pub fn read_reply(r: &Reply) -> Result<String, Refusal> {
     let v = r.json();
+    let app_status = || {
+        v.as_ref().and_then(|v| {
+            [Some(v), v.get("result"), v.get("error")]
+                .into_iter()
+                .flatten()
+                .find_map(|s| s.get("appStatus").and_then(Value::as_i64))
+        })
+    };
     if r.ok() {
-        return Ok(v
+        return v
             .as_ref()
             .and_then(|v| v.get("result"))
-            .and_then(roulette_id));
+            .and_then(roulette_id)
+            .ok_or(Refusal::Other {
+                status: r.status,
+                code: app_status(),
+            });
     }
-    let code = v.as_ref().and_then(|v| {
-        [Some(v), v.get("result"), v.get("error")]
-            .into_iter()
-            .flatten()
-            .find_map(|s| s.get("appStatus").and_then(Value::as_i64))
-    });
-    Err(match (r.status, code) {
-        (_, Some(201)) => Refusal::Limit,
-        (_, Some(202)) => Refusal::Suspended,
-        (_, Some(203)) => Refusal::OutdatedClient,
+    Err(match (r.status, app_status()) {
+        (403, Some(201)) => Refusal::Limit,
+        (403, Some(202)) => Refusal::Suspended,
+        (403, Some(203)) => Refusal::OutdatedClient,
+        (403, code) => Refusal::Other { status: 403, code },
         (401, _) => Refusal::Unauthorized,
-        (status, code) => Refusal::Other { status, code },
+        (status, _) => Refusal::Other { status, code: None },
     })
 }
 
@@ -219,17 +233,18 @@ enum State {
     Sent {
         ticket: u64,
         early: Option<(Option<String>, Option<Person>)>,
+        deadline: u64,
     },
-    /// Usługa przyjęła losowanie – czekamy na zdarzenie do `deadline`.
+    /// Usługa przyjęła losowanie – czekamy na zdarzenie z tym identyfikatorem do `deadline`.
     Waiting {
-        id: Option<String>,
+        id: String,
         deadline: u64,
     },
 }
 
 /// Przebieg losowania (bez wejścia/wyjścia): [`Roulette::start`] daje żądanie,
 /// [`Roulette::on_reply`] – odpowiedź usługi, [`Roulette::on_event`] – zdarzenie sesji,
-/// [`Roulette::poll`] – limit czasu ([`WAIT_MS`]).
+/// [`Roulette::poll`] – limit czasu ([`WAIT_MS`] od startu).
 #[derive(Debug, Clone)]
 pub struct Roulette {
     state: State,
@@ -250,13 +265,15 @@ impl Roulette {
         self.state != State::Idle
     }
 
-    /// Nowe losowanie: numer żądania (do [`Roulette::on_reply`]) i żądanie do wysłania.
+    /// Nowe losowanie: numer żądania (do [`Roulette::on_reply`]) i żądanie do wysłania;
+    /// `now` – czas w ms, od niego liczy się [`WAIT_MS`].
     pub fn start(
         &mut self,
         urls: &Urls,
         token: &Token,
         uin: u32,
         c: &Criteria,
+        now: u64,
     ) -> Result<(u64, HttpRequest), StartError> {
         if self.busy() {
             return Err(StartError::Busy);
@@ -267,24 +284,25 @@ impl Roulette {
         self.state = State::Sent {
             ticket,
             early: None,
+            deadline: now.saturating_add(WAIT_MS),
         };
         Ok((ticket, req))
     }
 
     /// Odpowiedź usługi (albo błąd sieci) na żądanie `ticket`.
-    pub fn on_reply(
-        &mut self,
-        ticket: u64,
-        reply: Result<&Reply, String>,
-        now: u64,
-    ) -> Option<Outcome> {
-        let State::Sent { ticket: t, early } = &self.state else {
+    pub fn on_reply(&mut self, ticket: u64, reply: Result<&Reply, String>) -> Option<Outcome> {
+        let State::Sent {
+            ticket: t,
+            early,
+            deadline,
+        } = &self.state
+        else {
             return None;
         };
         if *t != ticket {
             return None;
         }
-        let early = early.clone();
+        let (early, deadline) = (early.clone(), *deadline);
         let r = match reply {
             Err(e) => {
                 self.state = State::Idle;
@@ -298,16 +316,13 @@ impl Roulette {
                 Some(Outcome::Refused(refusal))
             }
             Ok(id) => match early {
-                // Wynik przyszedł przed odpowiedzią.
-                Some((_, person)) => {
+                // Wynik przyszedł przed odpowiedzią – liczy się, gdy to to samo losowanie.
+                Some((Some(early_id), person)) if early_id == id => {
                     self.state = State::Idle;
                     Some(person.map_or(Outcome::NoMatch, Outcome::Found))
                 }
-                None => {
-                    self.state = State::Waiting {
-                        id,
-                        deadline: now + WAIT_MS,
-                    };
+                _ => {
+                    self.state = State::Waiting { id, deadline };
                     None
                 }
             },
@@ -324,7 +339,7 @@ impl Roulette {
                 None
             }
             State::Waiting { id: want, .. } => {
-                if want.is_some() && id.is_some() && *want != id {
+                if id.as_deref() != Some(want.as_str()) {
                     return None;
                 }
                 self.state = State::Idle;
@@ -334,10 +349,10 @@ impl Roulette {
         }
     }
 
-    /// Limit czasu: bez wyniku – nikogo nie znaleziono.
+    /// Limit czasu: bez wyniku – nikogo nie znaleziono (także gdy odpowiedź jeszcze nie przyszła).
     pub fn poll(&mut self, now: u64) -> Option<Outcome> {
-        match self.state {
-            State::Waiting { deadline, .. } if now >= deadline => {
+        match self.deadline() {
+            Some(deadline) if now >= deadline => {
                 self.state = State::Idle;
                 Some(Outcome::NoMatch)
             }
@@ -348,8 +363,8 @@ impl Roulette {
     /// Kiedy wywołać [`Roulette::poll`].
     pub fn deadline(&self) -> Option<u64> {
         match self.state {
-            State::Waiting { deadline, .. } => Some(deadline),
-            _ => None,
+            State::Sent { deadline, .. } | State::Waiting { deadline, .. } => Some(deadline),
+            State::Idle => None,
         }
     }
 
@@ -405,11 +420,33 @@ mod tests {
     fn replies_and_results() {
         assert_eq!(
             read_reply(&reply(200, r#"{"result":{"roulette_id":"r1","status":0}}"#)),
-            Ok(Some("r1".into()))
+            Ok("r1".into())
+        );
+        assert_eq!(
+            read_reply(&reply(200, "{}")),
+            Err(Refusal::Other {
+                status: 200,
+                code: None
+            })
         );
         assert_eq!(
             read_reply(&reply(403, r#"{"error":{"appStatus":201}}"#)),
             Err(Refusal::Limit)
+        );
+        assert_eq!(
+            read_reply(&reply(403, r#"{"appStatus":7}"#)),
+            Err(Refusal::Other {
+                status: 403,
+                code: Some(7)
+            })
+        );
+        // `appStatus` poza 403 – klient GG go nie czyta
+        assert_eq!(
+            read_reply(&reply(500, r#"{"appStatus":201}"#)),
+            Err(Refusal::Other {
+                status: 500,
+                code: None
+            })
         );
         assert_eq!(
             read_reply(&reply(401, "<html>")),
@@ -437,17 +474,16 @@ mod tests {
         let u = Urls::default();
         let t = Token::new("t").unwrap();
         let mut r = Roulette::default();
-        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default()).unwrap();
+        let ok = |id: &str| reply(200, &format!(r#"{{"result":{{"roulette_id":"{id}"}}}}"#));
+        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default(), 0).unwrap();
         assert_eq!(
-            r.start(&u, &t, 5, &Criteria::default()).unwrap_err(),
+            r.start(&u, &t, 5, &Criteria::default(), 0).unwrap_err(),
             StartError::Busy
         );
+        assert_eq!(r.on_reply(ticket, Ok(&ok("r1"))), None);
+        // wynik bez identyfikatora – nie ten
         assert_eq!(
-            r.on_reply(
-                ticket,
-                Ok(&reply(200, r#"{"result":{"roulette_id":"r1"}}"#)),
-                1000
-            ),
+            r.on_event(Some(EVENT_TYPE), r#"{"user":{"uin":"7"}}"#),
             None
         );
         // cudze losowanie – pomijane
@@ -465,26 +501,48 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(out, Outcome::Found(p) if p.uin == 7));
-        // wynik przed odpowiedzią HTTP
-        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default()).unwrap();
+        // wynik przed odpowiedzią HTTP – liczy się przy tym samym identyfikatorze
+        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default(), 0).unwrap();
         assert_eq!(
-            r.on_event(Some(EVENT_TYPE), r#"{"user":{"uin":"0"}}"#),
+            r.on_event(
+                Some(EVENT_TYPE),
+                r#"{"roulette_id":"r3","user":{"uin":"8"}}"#
+            ),
             None
         );
-        assert_eq!(
-            r.on_reply(ticket, Ok(&reply(200, "{}")), 0),
-            Some(Outcome::NoMatch)
+        assert!(matches!(
+            r.on_reply(ticket, Ok(&ok("r3"))),
+            Some(Outcome::Found(p)) if p.uin == 8
+        ));
+        // wcześniejszy wynik innego losowania – czekamy dalej
+        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default(), 0).unwrap();
+        r.on_event(
+            Some(EVENT_TYPE),
+            r#"{"roulette_id":"x","user":{"uin":"8"}}"#,
         );
-        // limit czasu
-        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default()).unwrap();
-        r.on_reply(ticket, Ok(&reply(200, "{}")), 0);
+        assert_eq!(r.on_reply(ticket, Ok(&ok("r4"))), None);
+        assert!(r.busy());
+        // limit czasu liczony od startu, także przed odpowiedzią
+        r.cancel();
+        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default(), 1000).unwrap();
+        assert_eq!(r.poll(WAIT_MS + 999), None);
+        assert_eq!(r.poll(WAIT_MS + 1000), Some(Outcome::NoMatch));
+        assert_eq!(r.on_reply(ticket, Ok(&ok("r5"))), None);
+        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default(), 0).unwrap();
+        r.on_reply(ticket, Ok(&ok("r6")));
         assert_eq!(r.poll(WAIT_MS - 1), None);
         assert_eq!(r.poll(WAIT_MS), Some(Outcome::NoMatch));
         // odmowa
-        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default()).unwrap();
+        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default(), 0).unwrap();
         assert_eq!(
-            r.on_reply(ticket, Ok(&reply(403, r#"{"appStatus":201}"#)), 0),
+            r.on_reply(ticket, Ok(&reply(403, r#"{"appStatus":201}"#))),
             Some(Outcome::Refused(Refusal::Limit))
         );
+        // 200 bez identyfikatora – błąd
+        let (ticket, _) = r.start(&u, &t, 5, &Criteria::default(), 0).unwrap();
+        assert!(matches!(
+            r.on_reply(ticket, Ok(&reply(200, "{}"))),
+            Some(Outcome::Refused(Refusal::Other { status: 200, .. }))
+        ));
     }
 }

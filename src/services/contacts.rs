@@ -7,7 +7,7 @@
 //! - `POST /addressBookExport/user,<numer>` – eksport książki adresowej (JSON spakowany
 //!   gzip, `Content-Encoding: gzip`);
 //! - zaproszenia: `POST /invitations.json` (`recipient`, `context`),
-//!   `PUT /invitations/user,<numer>/id,<id>` (`status`, `additionalStatus`), `GET` – stan.
+//!   `PUT /invitations/user,<numer>/id,<id>` (`status`, `additionalStatus`), `GET` – stan; odmowa – [`invite_result`] (kod z `result.errorData.systemCode`).
 //!
 //! Pakiet sesji `USERLIST100_VERSION` (0x5c) mówi, że lista zmieniła się w innym miejscu.
 //! Format JSON zmian – z serwera (biblioteka przekazuje go bez zmian).
@@ -128,6 +128,59 @@ pub fn get_invitation(urls: &Urls, token: &Token, uin: u32, id: &str) -> Option<
     Some(HttpRequest::new("GET", urls.url(key::INVITATIONS, &path)?).token(token))
 }
 
+/// Odmowa wysłania zaproszenia (`POST /invitations.json`) – jak w kliencie GG: przy odpowiedzi
+/// innej niż 2xx (poza 401) kod błędu bierze się z treści, `result.errorData.systemCode`
+/// (obok `result.errorMsg`); sam kod HTTP (np. 409) rozróżnia tylko brak kodu w treści.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InviteError {
+    /// 401 – token nieważny.
+    Unauthorized,
+    /// Kod 4 – zaproszenie już wysłane („już istnieje”).
+    AlreadySent,
+    /// Kod 6 – nie można zaprosić siebie.
+    SelfInvite,
+    /// Kod 21 – klient GG nic nie pokazuje.
+    Silent,
+    /// Kod 24 – odbiorca nas zablokował.
+    Blocked,
+    /// Kod 26 – klient GG pokazuje zachętę do GG Premium (limit zaproszeń).
+    Limit,
+    /// Inny kod z treści.
+    Code(i64),
+    /// Bez czytelnego kodu – tylko kod HTTP.
+    Http(u16),
+}
+
+impl InviteError {
+    fn from_code(code: i64) -> Self {
+        match code {
+            4 => Self::AlreadySent,
+            6 => Self::SelfInvite,
+            21 => Self::Silent,
+            24 => Self::Blocked,
+            26 => Self::Limit,
+            c => Self::Code(c),
+        }
+    }
+}
+
+/// Wynik wysłania zaproszenia z kodu HTTP i treści odpowiedzi.
+pub fn invite_result(status: u16, body: &[u8]) -> Result<(), InviteError> {
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    if status == 401 {
+        return Err(InviteError::Unauthorized);
+    }
+    let code = super::json(body).and_then(|v| {
+        v.get("result")?
+            .get("errorData")?
+            .get("systemCode")?
+            .as_i64()
+    });
+    Err(code.map_or(InviteError::Http(status), InviteError::from_code))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +205,27 @@ mod tests {
             invite(&u, &t, "a", "b").unwrap().url,
             "https://invitations.mpa.gg.pl/invitations.json"
         );
+    }
+
+    #[test]
+    fn invite_errors() {
+        let e = |s, b: &[u8]| invite_result(s, b);
+        assert_eq!(e(200, b""), Ok(()));
+        assert_eq!(e(401, b"{}"), Err(InviteError::Unauthorized));
+        let body = |c: &str| {
+            format!(r#"{{"result":{{"errorMsg":"x","errorData":{{"systemCode":{c}}}}}}}"#)
+        };
+        assert_eq!(e(409, body("4").as_bytes()), Err(InviteError::AlreadySent));
+        assert_eq!(e(409, body("6").as_bytes()), Err(InviteError::SelfInvite));
+        assert_eq!(e(400, body("21").as_bytes()), Err(InviteError::Silent));
+        assert_eq!(e(403, body("24").as_bytes()), Err(InviteError::Blocked));
+        assert_eq!(e(429, body("26").as_bytes()), Err(InviteError::Limit));
+        assert_eq!(e(400, body("99").as_bytes()), Err(InviteError::Code(99)));
+        assert_eq!(
+            e(409, body("\"4\"").as_bytes()),
+            Err(InviteError::Http(409))
+        );
+        assert_eq!(e(500, b"<html>"), Err(InviteError::Http(500)));
+        assert_eq!(e(409, b""), Err(InviteError::Http(409)));
     }
 }

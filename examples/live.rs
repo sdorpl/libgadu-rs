@@ -151,10 +151,10 @@ async fn main() {
 
                 if do_roulette {
                     let crit = roulette::Criteria::default();
-                    let (ticket, req) = roulette.start(&urls, &t, uin, &crit).unwrap();
+                    let (ticket, req) = roulette.start(&urls, &t, uin, &crit, 0).unwrap();
                     roulette_ticket = Some(ticket);
                     let r = https(&req).await;
-                    let out = roulette.on_reply(ticket, r.as_ref().map_err(|e| e.0.clone()), 0);
+                    let out = roulette.on_reply(ticket, r.as_ref().map_err(|e| e.0.clone()));
                     println!(
                         "LOSOWANIE odpowiedź HTTP {:?} → {:?}",
                         r.as_ref().map(|r| r.status),

@@ -16,6 +16,8 @@
 // Funkcje mają tyle parametrów, ile żądania klienta GG.
 #![allow(clippy::too_many_arguments)]
 
+use serde_json::Value;
+
 use super::{HttpRequest, Token, Urls, encode, key, query};
 
 /// Rodzaj rozmówcy w archiwum (jak `Interlocutor.type`: 1 osoba, 2 konferencja).
@@ -316,6 +318,29 @@ pub fn put_settings(
     )
 }
 
+/// Ustawienie konta „wiadomości od nieznajomych” (slot [`SLOT_MOBILE`]) – klient GG sprawdza je
+/// przed losowaniem rozmówcy.
+pub const SETTING_STRANGERS: &str = "im_text_message";
+
+/// Wartość ustawienia z odpowiedzi `GET` slotu: `{"result":{"settings":[{"name","value"}]}}`
+/// (tylko najwyższy poziom, jak klient GG). `Some(true)` tylko dla `"ON"`; brak ustawienia
+/// albo zła odpowiedź – `None`.
+pub fn read_setting(body: &[u8], name: &str) -> Option<bool> {
+    super::json(body)?
+        .get("result")?
+        .get("settings")?
+        .as_array()?
+        .iter()
+        .find(|s| s.get("name").and_then(Value::as_str) == Some(name))
+        .map(|s| s.get("value").and_then(Value::as_str) == Some("ON"))
+}
+
+/// Zgoda na wiadomości od nieznajomych (`PUT` slotu z `im_text_message=ON`) – klient GG wysyła
+/// ją z okna „zezwól”, zanim zacznie losowanie.
+pub fn allow_strangers(urls: &Urls, token: &Token, uin: u32) -> Option<HttpRequest> {
+    put_settings(urls, token, uin, SLOT_MOBILE, &[(SETTING_STRANGERS, "ON")])
+}
+
 pub fn peek(urls: &Urls, token: &Token, url: &str) -> Option<HttpRequest> {
     Some(
         HttpRequest::new(
@@ -565,6 +590,24 @@ pub fn videoconference_start(room_name: &str, room_password: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strangers_setting() {
+        let body = br#"{"result":{"settings":[{"name":"im_read_status","value":"ON"},{"name":"im_text_message","value":"OFF"}]}}"#;
+        assert_eq!(read_setting(body, SETTING_STRANGERS), Some(false));
+        assert_eq!(read_setting(body, "im_read_status"), Some(true));
+        assert_eq!(read_setting(body, "aol_enabled"), None);
+        let nested = br#"{"result":{"settings":[{"name":"x","items":[{"name":"im_text_message","value":"ON"}]}]}}"#;
+        assert_eq!(read_setting(nested, SETTING_STRANGERS), None);
+        assert_eq!(read_setting(b"<html>", SETTING_STRANGERS), None);
+        let r = allow_strangers(&Urls::default(), &Token::new("t").unwrap(), 5).unwrap();
+        assert_eq!(r.method, "PUT");
+        assert!(
+            r.url
+                .ends_with("/settings/user,5/slot,mobile-settings-england")
+        );
+        assert_eq!(r.encoded_body().unwrap().1, b"im_text_message=ON");
+    }
 
     #[test]
     fn archive_and_peeks() {

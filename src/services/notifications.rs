@@ -764,7 +764,9 @@ pub fn invite_contact(urls: &Urls, token: &Token, own_uin: u32, cid: u32) -> Opt
     )
 }
 
-/// Anulowanie wysłanego zaproszenia (`cancelled`).
+/// Anulowanie wysłanego zaproszenia (`cancelled`) z numerem w ścieżce podanym wprost.
+/// Klient GG w ścieżce zaproszenia wysłanego stawia numer **odbiorcy** (`recipient.id`),
+/// a własny tylko przy zaproszeniu odebranym – zob. [`cancel_sent`].
 pub fn cancel_invitation(
     urls: &Urls,
     token: &Token,
@@ -777,6 +779,20 @@ pub fn cancel_invitation(
         token,
         u64::from(own_uin),
         id,
+        InvitationStatus::Cancelled.code(),
+        None,
+    )
+}
+
+/// Anulowanie wysłanego zaproszenia jak w kliencie GG: `PUT /invitations/user,<odbiorca>/id,<id>`
+/// ze `status=cancelled`. Odpowiedź – tylko powodzenie (2xx) albo nie; kodów błędu klient nie czyta.
+pub fn cancel_sent(urls: &Urls, token: &Token, inv: &SentInvitation) -> Option<HttpRequest> {
+    (!inv.id.is_empty() && inv.recipient != 0).then_some(())?;
+    contacts::invitation_status(
+        urls,
+        token,
+        inv.recipient,
+        &inv.id,
         InvitationStatus::Cancelled.code(),
         None,
     )
@@ -909,5 +925,16 @@ mod tests {
         assert!(i.url.ends_with("/invitations.json"));
         assert!(invite_contact(&u, &t, 7, 0).is_none());
         assert!(cancel_invitation(&u, &t, 7, "i9").is_some());
+        let mut sent = SentInvitation {
+            id: "s1".into(),
+            recipient: 42,
+            recipient_label: String::new(),
+            status: InvitationStatus::Waiting,
+            expires_at: 0,
+        };
+        let c = cancel_sent(&u, &t, &sent).unwrap();
+        assert!(c.url.ends_with("/invitations/user,42/id,s1"));
+        sent.recipient = 0;
+        assert!(cancel_sent(&u, &t, &sent).is_none());
     }
 }

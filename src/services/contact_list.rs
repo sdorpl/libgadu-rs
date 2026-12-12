@@ -385,6 +385,10 @@ impl Contact {
     }
 }
 
+/// Najwięcej wpisów listy (kontakty i konferencje razem), przy których klient GG jeszcze dodaje
+/// nowy; przy większej liczbie odmawia („za dużo kontaktów na liście”) – [`ContactList::is_full`].
+pub const MAX_ENTRIES: usize = 9990;
+
 /// Lista kontaktów z wersją.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContactList {
@@ -430,6 +434,12 @@ fn bind(sent: &[Contact], reply: &[Value]) -> Option<Vec<Contact>> {
 }
 
 impl ContactList {
+    /// Czy lista jest pełna – klient GG nie doda wtedy kontaktu ani konferencji
+    /// (więcej niż [`MAX_ENTRIES`] wpisów).
+    pub fn is_full(&self) -> bool {
+        self.contacts.len() + self.conferences.len() > MAX_ENTRIES
+    }
+
     /// Kontakt o numerze GG.
     pub fn by_uin(&self, uin: u32) -> Option<&Contact> {
         self.contacts.iter().find(|c| c.uin() == Some(uin))
@@ -845,6 +855,19 @@ pub fn error_message(body: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_list() {
+        let mut l = ContactList {
+            contacts: (1..=MAX_ENTRIES as u32)
+                .map(|u| Contact::new_gg(u, "", &[]))
+                .collect(),
+            ..ContactList::default()
+        };
+        assert!(!l.is_full());
+        l.conferences.push(Contact::new_conference(1, "", &[]));
+        assert!(l.is_full());
+    }
 
     fn sample() -> Vec<u8> {
         json!({"result": {

@@ -296,6 +296,77 @@ pub fn config_request(
     HttpRequest::new("GET", format!("{CONFIG_URL}{q}"))
 }
 
+/// Dane urządzenia w żądaniu konfiguracji (`ua_*`). Klient GG zamienia w nich „/” na „_”.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigDevice {
+    /// Poziom API systemu (`ua_platformVersion`).
+    pub platform_version: u32,
+    pub manufacturer: String,
+    pub model: String,
+    /// Wersja systemu (`ua_firmwareVersion`).
+    pub firmware: String,
+}
+
+/// Rewizja pobranej konfiguracji (`result.revision`, `result.argsHash`) – klient GG wysyła ją
+/// przy następnym pobraniu zamiast `setup=1`; odpowiedź 304 – konfiguracja bez zmian.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigRevision {
+    pub revision: String,
+    pub args_hash: String,
+}
+
+/// Najdłuższe pole tekstowe w zapytaniu konfiguracji i w rewizji.
+pub const MAX_CONFIG_FIELD: usize = 256;
+
+fn config_field(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_CONFIG_FIELD)
+        .map(|c| if c == '/' { '_' } else { c })
+        .collect()
+}
+
+/// Pełne żądanie konfiguracji jak w kliencie GG: bez rewizji `setup=1`, z rewizją
+/// `revision` + `argsHash`; dane urządzenia `ua_*`.
+pub fn config_request_full(
+    version: &str,
+    revision: Option<&ConfigRevision>,
+    device: &ConfigDevice,
+) -> HttpRequest {
+    let q = query([
+        ("platformType", Some("mobile".to_owned())),
+        ("platform", Some("Android".to_owned())),
+        ("setup", revision.is_none().then(|| "1".to_owned())),
+        ("revision", revision.map(|r| config_field(&r.revision))),
+        ("argsHash", revision.map(|r| config_field(&r.args_hash))),
+        (
+            "ua_platformVersion",
+            Some(device.platform_version.to_string()),
+        ),
+        ("version", Some(config_field(version))),
+        ("ua_manufacturer", Some(config_field(&device.manufacturer))),
+        ("ua_model", Some(config_field(&device.model))),
+        ("ua_firmwareVersion", Some(config_field(&device.firmware))),
+    ]);
+    HttpRequest::new("GET", format!("{CONFIG_URL}{q}"))
+}
+
+/// Rewizja z odpowiedzi konfiguracji (pusta albo za długa – `None`).
+pub fn parse_config_revision(body: &[u8]) -> Option<ConfigRevision> {
+    let v = json(body)?;
+    let r = v.get("result")?;
+    let field = |k: &str| {
+        r.get(k)?
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= MAX_CONFIG_FIELD)
+            .map(str::to_owned)
+    };
+    Some(ConfigRevision {
+        revision: field("revision")?,
+        args_hash: field("argsHash")?,
+    })
+}
+
 /// Ścieżki w `result.configs[0].apis` → klucze (jak klient GG).
 const API_PATHS: [(&str, &str, &str); 27] = [
     ("appmsg", "url", key::APPMSG),
@@ -587,6 +658,35 @@ mod tests {
                 .url
                 .ends_with("platformType=mobile&platform=Android&version=4.39.16")
         );
+    }
+
+    #[test]
+    fn config_full() {
+        let d = ConfigDevice {
+            platform_version: 34,
+            manufacturer: "A/B".into(),
+            model: "M 1".into(),
+            firmware: "14".into(),
+        };
+        let u = config_request_full("4.39.16", None, &d).url;
+        assert!(u.contains("&setup=1&ua_platformVersion=34&version=4.39.16&ua_manufacturer=A_B&ua_model=M%201&ua_firmwareVersion=14"));
+        assert!(!u.contains("revision"));
+        let r = parse_config_revision(br#"{"result":{"revision":"7","argsHash":"ab"}}"#).unwrap();
+        let u = config_request_full("4.39.16", Some(&r), &d).url;
+        assert!(u.contains("revision=7&argsHash=ab&") && !u.contains("setup"));
+        assert_eq!(
+            parse_config_revision(br#"{"result":{"revision":"","argsHash":"a"}}"#),
+            None
+        );
+        assert_eq!(
+            parse_config_revision(br#"{"result":{"revision":1,"argsHash":"a"}}"#),
+            None
+        );
+        let long = format!(
+            r#"{{"result":{{"revision":"{}","argsHash":"a"}}}}"#,
+            "x".repeat(300)
+        );
+        assert_eq!(parse_config_revision(long.as_bytes()), None);
     }
 
     #[test]
