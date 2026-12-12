@@ -299,6 +299,48 @@ pub fn cli_text(to: &UserId, seq: u32, text: &str, uid: u64) -> Vec<u8> {
     w.0
 }
 
+/// `CliText` z obrazkami: tekst (pusty – spacja nierozdzielająca, by wiadomość nie była
+/// pusta), XHTML z `<img name>` dla starszych klientów i blok 2 z zapowiedziami (pole 7).
+pub fn cli_text_images(
+    to: &UserId,
+    seq: u32,
+    text: &str,
+    images: &[crate::richtext::ImageRef],
+    uid: u64,
+) -> Vec<u8> {
+    let text = if text.is_empty() { "\u{a0}" } else { text };
+    let mut xhtml = escape_xhtml(text);
+    for i in images {
+        xhtml.push_str(&format!("<img name=\"{}\">", i.key.name()));
+    }
+    let mut w = Writer::default();
+    w.bytes(1, &to.encode())
+        .varint(2, u64::from(text_class_flags(seq)))
+        .varint(3, u64::from(seq))
+        .string(5, text)
+        .string(6, &xhtml);
+    if let Some(rich) = crate::richtext::image_attributes(images) {
+        w.bytes(7, &rich);
+    }
+    w.varint(14, uid);
+    w.0
+}
+
+fn escape_xhtml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\n' => out.push_str("<br>"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// `CliConferenceText` (0x8d).
 pub fn cli_conference_text(conference: u64, seq: u32, text: &str, uid: u64) -> Vec<u8> {
     let mut w = Writer::default();

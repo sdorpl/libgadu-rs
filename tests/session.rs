@@ -300,3 +300,63 @@ fn hub_errors_schedule_retry() {
     s.tick(5000);
     assert!(matches!(drain(&mut s).1[0], Action::HubRequest { .. }));
 }
+
+#[test]
+fn send_image_then_answer_request() {
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    let data = b"GIF89a-obrazek".to_vec();
+    let (_, key) = s.send_image(55, "Ala", "a.gif", data.clone()).unwrap();
+    assert_eq!(key, gadu::richtext::ImageKey::of(&data));
+    let (p, _) = drain(&mut s);
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].kind, client::TEXT);
+    let m = Message::parse(&p[0].body).unwrap();
+    assert_eq!(m.bytes(1), Some(&proto_uin(55)[..]));
+    assert_eq!(m.string(5).as_deref(), Some("Ala"));
+    assert_eq!(
+        m.string(6),
+        Some(format!("Ala<img name=\"{}\">", key.name()))
+    );
+    let rich = gadu::richtext::parse(m.bytes(7).unwrap());
+    assert_eq!(
+        rich.images,
+        vec![gadu::richtext::ImageRef { position: 3, key }]
+    );
+
+    // Odbiorca prosi o obrazek (blok 4) – dane idą raz, porcjami starego pakietu.
+    let mut req = vec![gadu::richtext::BLOCK_IMAGE_REQUEST];
+    req.extend_from_slice(&key.size.to_le_bytes());
+    req.extend_from_slice(&key.crc.to_le_bytes());
+    let mut w = Writer::default();
+    w.bytes(1, &proto_uin(55))
+        .varint(2, 8)
+        .varint(3, 9)
+        .bytes(7, &req)
+        .fixed64(9, 77);
+    s.receive(&frame(server::TEXT, &w.0), 3);
+    let (p, _) = drain(&mut s);
+    assert!(p.iter().any(|p| p.kind == client::SEND_MSG));
+    assert!(
+        events(&mut s)
+            .iter()
+            .any(|e| matches!(e, Event::ImageSent { to: 55, .. }))
+    );
+    s.receive(&frame(server::TEXT, &w.0), 4);
+    let (p, _) = drain(&mut s);
+    assert!(!p.iter().any(|p| p.kind == client::SEND_MSG));
+
+    // Pusty tekst – spacja nierozdzielająca, obrazek na pozycji 0; zbyt duży – odmowa.
+    let (_, k2) = s.send_image(55, "", "b.gif", b"GIF89a-b".to_vec()).unwrap();
+    let (p, _) = drain(&mut s);
+    let m = Message::parse(&p[0].body).unwrap();
+    assert_eq!(m.string(5).as_deref(), Some("\u{a0}"));
+    assert_eq!(
+        gadu::richtext::parse(m.bytes(7).unwrap()).images[0].position,
+        0
+    );
+    assert_eq!(k2, gadu::richtext::ImageKey::of(b"GIF89a-b"));
+    let big = vec![0; gadu::richtext::MAX_IMAGE as usize + 1];
+    assert!(s.send_image(55, "", "c", big).is_none());
+    assert!(s.send_image(0, "", "c", b"x".to_vec()).is_none());
+}

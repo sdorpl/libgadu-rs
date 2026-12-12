@@ -1218,9 +1218,35 @@ impl Session {
         Some(())
     }
 
-    /// Własny obrazek – wysyłany, gdy rozmówca o niego poprosi.
-    pub fn register_image(&mut self, name: &str, data: Vec<u8>) -> ImageKey {
+    /// Własny obrazek – wysyłany, gdy rozmówca o niego poprosi. Pusty, większy niż
+    /// [`richtext::MAX_IMAGE`] albo ponad limit czekających – `None`.
+    pub fn register_image(&mut self, name: &str, data: Vec<u8>) -> Option<ImageKey> {
         self.images.register(name, data)
+    }
+
+    /// Wiadomość z obrazkiem do osoby: zapowiedź w treści (pole 7, XHTML), dane – porcjami,
+    /// gdy odbiorca o nie poprosi. Obrazek stoi za tekstem. Zwraca numer pakietu i klucz.
+    pub fn send_image(
+        &mut self,
+        to: u32,
+        text: &str,
+        file_name: &str,
+        data: Vec<u8>,
+    ) -> Option<(u32, ImageKey)> {
+        self.online()?;
+        if to == 0 {
+            return None;
+        }
+        let position = u16::try_from(text.chars().count()).ok()?;
+        let key = self.images.register(file_name, data)?;
+        let seq = self.next_seq();
+        let uid = self.next_uid();
+        let refs = [richtext::ImageRef { position, key }];
+        self.send(
+            client::TEXT,
+            &msg::cli_text_images(&UserId::Uin(to), seq, text, &refs, uid),
+        );
+        Some((seq, key))
     }
 
     /// Prośba o obrazek z odebranej wiadomości (oczekiwany już z treści wiadomości).

@@ -43,6 +43,7 @@ Stan: **serwer** – sprawdzone na prawdziwym serwerze (przez dodatek Hejka GG);
 | `profile` | `avatars.mpa.gg.pl`, `avatars.gg.pl` | awatar: `PUT`/`DELETE`, obrazek `/<numer>/s,<szer>x<wys>` albo `s,big` | odczyt – serwer; zapis – klient |
 | `contacts` | `contacter.mpa.gg.pl` | lista kontaktów (wersje `x-contactlist-version`), zmiany, usuwanie, eksport książki adresowej (gzip) | odczyt (200, JSON `result`) – **serwer – gadu 2026-12-11**; zapis – klient |
 | `contacts` | `invitations.mpa.gg.pl` | zaproszenia do GG | klient |
+| `notifications` | `notifications.mpa.gg.pl`, `invitations.mpa.gg.pl` | **powiadomienia i zaproszenia do znajomych**: zdarzenia sesji `notifications/new`, `…/list`, `…/state`, `invitations/new`, `invitations/state-change` (`parse_event`); stany `NS_*` tylko naprzód; odznaczenie jako przeczytane (`mark_read`, `postpone_all`); przyjęcie (dodanie do listy + `NS_READ`), odrzucenie i ukrycie (stan zaproszenia z kodem przycisku + `NS_DELETED`), zaproszenie kontaktu z listy (`user,cid:<cid>`, `contacts,<numer>`), anulowanie | klient |
 | `misc` | `aol.mpa.gg.pl` | archiwum rozmów: indeks, rozmowy, rozmówcy, wyszukiwanie, ostatnie wiadomości, usuwanie | klient |
 | `misc` | `conversations.mpa.gg.pl` | ostatnie rozmowy | klient |
 | `misc` | `notifications…`, `notification-center.gg.pl`, `mobile.gadu-gadu.pl` | stan powiadomień, szablony, centrum powiadomień, potwierdzenie push | klient |

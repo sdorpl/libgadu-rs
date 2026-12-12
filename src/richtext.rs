@@ -40,6 +40,11 @@ pub struct ImageKey {
 }
 
 impl ImageKey {
+    /// Nazwa obrazka w XHTML (`<img name>`): CRC32 i rozmiar szesnastkowo, jak w libgadu.
+    pub fn name(&self) -> String {
+        format!("{:08x}{:08x}", self.crc, self.size)
+    }
+
     pub fn of(data: &[u8]) -> Self {
         let mut c = flate2::Crc::new();
         c.update(data);
@@ -155,6 +160,24 @@ pub fn parse(b: &[u8]) -> RichText {
     out
 }
 
+/// Blok 2 z zapowiedziami obrazków (flaga 0x80, bajty 0x09 0x01 jak w libgadu, rozmiar,
+/// CRC32). `None`, gdy nie ma obrazków albo blok nie mieści się w długości `u16`.
+pub fn image_attributes(images: &[ImageRef]) -> Option<Vec<u8>> {
+    if images.is_empty() {
+        return None;
+    }
+    let len = u16::try_from(images.len() * 13).ok()?;
+    let mut d = vec![BLOCK_ATTRIBUTES];
+    d.extend_from_slice(&len.to_le_bytes());
+    for i in images {
+        d.extend_from_slice(&i.position.to_le_bytes());
+        d.extend_from_slice(&[0x80, 0x09, 0x01]);
+        d.extend_from_slice(&i.key.size.to_le_bytes());
+        d.extend_from_slice(&i.key.crc.to_le_bytes());
+    }
+    Some(d)
+}
+
 /// Stary pakiet wiadomości z danymi obrazka: adresat, numer 0, klasa 0x28, bajt 0, dane.
 fn old_message(to: u32, data: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(13 + data.len());
@@ -266,11 +289,18 @@ impl Images {
         })
     }
 
-    /// Własny obrazek do wysłania na prośbę rozmówcy.
-    pub fn register(&mut self, name: &str, data: Vec<u8>) -> ImageKey {
+    /// Własny obrazek do wysłania na prośbę rozmówcy. Pusty, większy niż [`MAX_IMAGE`]
+    /// albo ponad [`MAX_PENDING`] czekających – `None`.
+    pub fn register(&mut self, name: &str, data: Vec<u8>) -> Option<ImageKey> {
+        if data.is_empty() || data.len() > MAX_IMAGE as usize {
+            return None;
+        }
         let key = ImageKey::of(&data);
+        if !self.own.contains_key(&key) && self.own.len() >= MAX_PENDING {
+            return None;
+        }
         self.own.insert(key, (name.to_owned(), data));
-        key
+        Some(key)
     }
 
     /// Prośba rozmówcy: pakiety z obrazkiem (klient GG usuwa obrazek po wysłaniu).
@@ -341,9 +371,31 @@ mod tests {
     }
 
     #[test]
+    fn image_attributes_round_trip() {
+        let key = ImageKey::of(b"abc");
+        let refs = [ImageRef { position: 0, key }, ImageRef { position: 7, key }];
+        let block = image_attributes(&refs).unwrap();
+        assert_eq!(parse(&block).images, refs);
+        assert!(image_attributes(&[]).is_none());
+        assert_eq!(key.name(), format!("{:08x}{:08x}", key.crc, 3));
+    }
+
+    #[test]
+    fn register_limits() {
+        let mut im = Images::default();
+        assert!(im.register("a", Vec::new()).is_none());
+        assert!(im.register("a", vec![0; MAX_IMAGE as usize + 1]).is_none());
+        for n in 0..MAX_PENDING as u32 {
+            assert!(im.register("a", n.to_le_bytes().to_vec()).is_some());
+        }
+        assert!(im.register("a", vec![9; 9]).is_none());
+        assert!(im.register("a", 0u32.to_le_bytes().to_vec()).is_some());
+    }
+
+    #[test]
     fn requests_answered_once() {
         let mut imgs = Images::default();
-        let key = imgs.register("p.gif", b"GIF89a....".to_vec());
+        let key = imgs.register("p.gif", b"GIF89a....".to_vec()).unwrap();
         let req = image_request(9, key);
         let r = parse(&req[8 + 13..]);
         assert_eq!(r.image_request, Some(key));

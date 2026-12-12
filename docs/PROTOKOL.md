@@ -139,7 +139,9 @@ Pola komunikatów – [`src/messages.rs`](../src/messages.rs) (każdy z opisem n
 Pole 7 wiadomości: blok 2 – atrybuty (pozycja, flagi; 0x80 obrazek: rozmiar + CRC32, 0x08 kolor RGB),
 blok 4 – prośba o obrazek, bloki 5/6 – porcje obrazka (5 z nazwą pliku w CP1250). Klient GG o obrazki nie
 prosi, tylko odbiera porcje obrazków z treści i odsyła własne na prośbę (porcje 1900 B, pierwsza krótsza
-o nazwę). Biblioteka sprawdza CRC32 i limit 4 MiB, przyjmuje tylko obrazki zapowiedziane w treści.
+o nazwę). Własny obrazek – `Session::send_image`: `CliText` z tekstem (pusty – spacja nierozdzielająca), XHTML
+`<img name="<crc><rozmiar>">` i blokiem 2 z zapowiedzią (bajty 0x09 0x01 jak libgadu); dane wychodzą raz, na prośbę
+odbiorcy. Biblioteka sprawdza CRC32 i limit 4 MiB, przyjmuje tylko obrazki zapowiedziane w treści.
 
 ## Czego nie ma (względem libgadu)
 
