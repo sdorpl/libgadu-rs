@@ -12,8 +12,8 @@
 //! - **potwierdzenie numeru telefonu** (`/users/gg/pl:<numer>/channels/phoneNumber/…`).
 //!
 //! Nagłówek `Authorization` żądań `/api/account/*` podaje program (wartość z poprzedniego
-//! kroku – w analizie klienta nie ustalono jej postaci). Sprawdzone na serwerze: tylko
-//! kod strony konta (odpowiedź 411 bez `Content-Length`); reszta – z analizy klienta.
+//! kroku – jej postaci nie ustalono). Sprawdzone na serwerze: tylko
+//! kod strony konta (odpowiedź 411 bez `Content-Length`); reszta – niesprawdzona.
 
 use super::{HttpRequest, Reply, Token, Urls, encode, key, query};
 

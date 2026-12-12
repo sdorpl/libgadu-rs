@@ -1,4 +1,4 @@
-//! Pozostałe usługi klienta GG na Androida (żądania 1:1 z analizy; treść odpowiedzi – JSON
+//! Pozostałe usługi klienta GG na Androida (żądania 1:1; treść odpowiedzi – JSON
 //! z serwera, biblioteka przekazuje go bez interpretacji):
 //!
 //! - archiwum rozmów (`aolUrl`): `conversationsInfo`, `initIndex`, `conversations`,
@@ -498,7 +498,7 @@ pub mod abuse {
 
 /// Zgłoszenie nadużycia (`POST <abuseReportUrl>`, JSON z tokenem). Klient GG wysyła numer
 /// zgłaszanego, kategorie ([`abuse::categories`]), opis, flagę i identyfikator urządzenia –
-/// nazw pól JSON nie odtworzono z analizy, więc treść podaje program.
+/// nazw pól JSON nie ustalono, więc treść podaje program.
 pub fn abuse_report(urls: &Urls, token: &Token, json: Vec<u8>) -> Option<HttpRequest> {
     Some(
         HttpRequest::new("POST", urls.get(key::ABUSE_REPORT)?.to_owned())

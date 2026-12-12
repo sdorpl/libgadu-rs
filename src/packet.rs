@@ -1,5 +1,5 @@
 //! Ramki pakietów GG: nagłówek 8 bajtów (typ i długość, `u32` LE) i treść. Numery typów
-//! pakietów (wzór: klient GG na Androida 4.39.16 – procedury odbioru i wysyłki), numery GG
+//! pakietów (wzór: klient GG na Androida 4.39.16), numery GG
 //! w polach protobuf i pomocnicze odczyty liczb.
 
 /// Największy przyjmowany pakiet. Klient GG nie ma limitu; tu – obrona przed obcymi danymi

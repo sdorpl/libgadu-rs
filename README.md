@@ -1,8 +1,59 @@
 # libgadu-rs (`gadu`)
 
+**English** · [Polski](#polski)
+
+A **Gadu-Gadu (GG 11)** protocol library written in Rust. It reproduces the behaviour of the GG for Android
+client 4.39.16 one to one (own code), with additions known from libgadu. License: **LGPL-2.1-or-later**
+(`LICENSE`).
+
+- **Sans-I/O core** – `Session`: the program feeds in bytes, time and responses and gets back actions
+  (hub lookup, connect, send) and events. Also builds for `wasm32-unknown-unknown`.
+- **tokio layer** (feature `tokio`): `net::Client` (TLS via rustls, `webpki-roots` certificates) and
+  `net::https` for the HTTP services.
+- **Protocol**: hub, login, statuses and descriptions, contact notifications, messages (also rich text
+  and images), conferences, acknowledgements, reconnecting with back-off, ping watchdog.
+- **HTTP services with the session token**: random chat partner (the full flow), GG Premium status,
+  GG Drive (file sharing, attachments, downloads), account and new login, profile editing, avatar,
+  contact list, archive, notifications, abuse reports, gallery, link previews… – service addresses come
+  from the GG client configuration.
+
+The library never touches the network by itself in the core; tests run against in-memory and local TCP
+servers. Login, session, the random chat and read-only services were checked on the real GG server
+(2026-12-11). Protocol and service descriptions (in Polish): [`docs/PROTOKOL.md`](docs/PROTOKOL.md),
+[`docs/USLUGI.md`](docs/USLUGI.md).
+
+```bash
+cargo test --features tokio
+cargo build --target wasm32-unknown-unknown   # core without tokio
+```
+
+Using unofficial clients may be against the Gadu-Gadu terms of service.
+
+## Thank you, libgadu
+
+This library would not exist without **[libgadu](https://github.com/wojtekka/libgadu)** – the C library
+that for almost two decades let free software talk to Gadu-Gadu. It was created by **Wojtek Kaniewski**
+as part of ekg (Eksperymentalny Klient Gadu-Gadu) and grew into a project of its own, reverse engineering
+a closed protocol in the open and powering ekg, Kadu, Pidgin, Miranda and many other clients. Over the
+years it was developed and maintained by many people – among them Tomasz Chiliński, Robert J. Woźny,
+Adam Wysocki, Piotr Domagalski, Arkadiusz Miśkiewicz, Marcin Ślusarz, Jakub Zawadzki, Tomasz Wasilczyk
+and everyone listed in its `AUTHORS` file. In 2025 the project was officially closed and archived, with
+thanks to all who took part.
+
+To all of you: thank you. The packet layouts, the old image and rich text formats and much of the
+knowledge of how GG works came from your work and your documentation. libgadu-rs carries the name with
+respect and keeps the LGPL-2.1 license in the same spirit. *Cześć, i dzięki za ryby!*
+
+---
+
+<a id="polski"></a>
+# libgadu-rs (`gadu`) – po polsku
+
+[English](#libgadu-rs-gadu) · **Polski**
+
 Biblioteka protokołu **Gadu-Gadu (GG 11)** w Ruście. Obsługa protokołu odtworzona 1:1 z zachowania
-klienta GG na Androida 4.39.16 (analiza zdekompilowanego klienta – tylko fakty o protokole, kod własny),
-z uzupełnieniami znanymi z libgadu. Licencja **LGPL-2.1-or-later** (`LICENSE`).
+klienta GG na Androida 4.39.16 (kod własny), z uzupełnieniami znanymi z libgadu. Licencja
+**LGPL-2.1-or-later** (`LICENSE`).
 
 - **Rdzeń bez wejścia/wyjścia** – `Session`: program podaje bajty, czas i odpowiedzi, dostaje akcje
   (hub, połączenie, wysłanie) i zdarzenia. Buduje się także do `wasm32-unknown-unknown`.
@@ -32,7 +83,7 @@ while let Some(e) = events.recv().await {
 # }
 ```
 
-## Budowa i testy
+### Budowa i testy
 
 ```bash
 cargo test --features tokio          # rdzeń, usługi, sesja w pamięci, sesja przez TCP
@@ -43,16 +94,16 @@ cargo build --target wasm32-unknown-unknown   # rdzeń bez tokio
 Testy nie łączą się z serwerami GG. Na prawdziwym serwerze sprawdzono (2026-12-11) logowanie, sesję,
 losowanie rozmówcy i usługi do odczytu – szczegóły w `docs/`.
 
-## Pochodzenie kodu
+### Pochodzenie kodu
 
 - moduły `proto`, `sha1`, `text`, `cp1250` i losowanie rozmówcy – z dodatku Hejka GG i skrzynki
   `gg-roulette` (ten sam autor; tu na LGPL);
-- reszta – kod własny według analizy klienta GG; z dekompilacji nie przeniesiono kodu.
+- reszta – kod własny według zachowania klienta GG.
 
 Zależności: `flate2`, `serde_json`; z funkcją `tokio` – `tokio`, `tokio-rustls` (backend ring),
 `webpki-roots`.
 
-## Próba na prawdziwym serwerze
+### Próba na prawdziwym serwerze
 
 Tylko numerem testowym; hasło wyłącznie w środowisku procesu (nie w plikach ani w dzienniku):
 
@@ -63,3 +114,20 @@ GG_UIN=… GG_PASSWORD=… GG_ROULETTE=1 cargo run --features tokio --example li
 
 Program nie wysyła wiadomości i niczego nie zmienia na koncie, ale potwierdza wiadomości zaległe, które
 serwer dośle przy logowaniu.
+
+### Hołd dla libgadu
+
+Ta biblioteka nie powstałaby bez **[libgadu](https://github.com/wojtekka/libgadu)** – biblioteki w C,
+dzięki której przez prawie dwadzieścia lat wolne oprogramowanie mogło rozmawiać z Gadu-Gadu. Stworzył ją
+**Wojtek Kaniewski** jako część ekg (Eksperymentalnego Klienta Gadu-Gadu); później wydzielona, jawnie
+rozszyfrowywała zamknięty protokół i napędzała ekg, Kadu, Pidgina, Mirandę i wiele innych programów.
+Przez lata rozwijało ją i utrzymywało wiele osób – m.in. Tomasz Chiliński, Robert J. Woźny, Adam Wysocki,
+Piotr Domagalski, Arkadiusz Miśkiewicz, Marcin Ślusarz, Jakub Zawadzki, Tomasz Wasilczyk i wszyscy
+z pliku `AUTHORS`. W 2025 roku projekt oficjalnie zamknięto i zarchiwizowano, z podziękowaniem dla
+wszystkich zaangażowanych.
+
+Wszystkim Wam – dziękujemy. Układy pakietów, stare formaty obrazków i tekstu sformatowanego i duża część
+wiedzy o tym, jak działa GG, pochodzą z Waszej pracy i dokumentacji. libgadu-rs nosi tę nazwę z szacunku
+i w tym samym duchu zostaje na licencji LGPL-2.1. *Cześć, i dzięki za ryby!*
+
+Używanie nieoficjalnych klientów może być niezgodne z regulaminem Gadu-Gadu.

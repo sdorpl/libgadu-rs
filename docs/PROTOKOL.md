@@ -1,8 +1,7 @@
 # Protokół GG 11 w gadu (libgadu-rs)
 
-Opis zachowania, które biblioteka odtwarza 1:1 z klienta GG na Androida 4.39.16 (pakiet
-`pl.gadugadu`; klasa protokołu z identyfikatorem „Wasky's GGProtocol/Android”, jej transport TCP/TLS
-i komunikaty protobuf `GGProtos`). Z dekompilacji wzięto tylko fakty o protokole – numery pakietów
+Opis zachowania, które biblioteka odtwarza 1:1 z klienta GG na Androida 4.39.16
+(identyfikator „Wasky's GGProtocol/Android”, transport TCP/TLS, komunikaty protobuf) – numery pakietów
 i pól, typy, kolejność kroków, stałe; kod jest własny. Usługi HTTP – [`USLUGI.md`](USLUGI.md).
 
 Stan sprawdzenia: **prawdziwy serwer, numer testowy, 2026-12-11** (`examples/live.rs`): hub

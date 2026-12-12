@@ -1,11 +1,11 @@
-//! Usługi HTTP sieci GG – żądania jak w kliencie GG na Androida 4.39.16 (interfejsy usług
-//! z analizy klienta). Funkcje nie łączą się z siecią: budują [`HttpRequest`], a program
+//! Usługi HTTP sieci GG – żądania jak w kliencie GG na Androida 4.39.16.
+//! Funkcje nie łączą się z siecią: budują [`HttpRequest`], a program
 //! wysyła je swoim klientem HTTPS (albo `crate::net::https` z funkcją `tokio`).
 //!
 //! Uwierzytelnienie: token z sesji (`SrvAccessToken`, [`crate::Event::AccessToken`])
 //! w nagłówku `Authorization: IMToken <token>` – **tylko przez HTTPS** (klient GG po HTTP go
 //! nie wysyła). Adresy usług klient GG bierze z publicznej konfiguracji
-//! ([`Urls::from_config`]); [`Urls::default`] ma adresy znane z analizy.
+//! ([`Urls::from_config`]); [`Urls::default`] ma adresy domyślne klienta.
 //!
 //! Dane z sieci są obce: odpowiedzi mają limit, JSON jest sprawdzany, teksty – oczyszczane
 //! tam, gdzie biblioteka je odczytuje.
@@ -341,8 +341,7 @@ const PAGE_KEYS: [(&str, &str); 7] = [
 pub struct Urls(pub BTreeMap<String, String>);
 
 impl Default for Urls {
-    /// Wartości z konfiguracji wbudowanej w klienta GG 4.39.16 (`assets/configurator.json`)
-    /// i adresy stałe w jego kodzie.
+    /// Domyślne adresy klienta GG 4.39.16.
     fn default() -> Self {
         let known = [
             (

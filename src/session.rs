@@ -1,5 +1,5 @@
-//! Sesja GG bez wejścia/wyjścia – zachowanie klienta GG na Androida 4.39.16 (klasa
-//! protokołu „GGProtocol”): hub, logowanie `CliLogin`, lista do powiadomień `CliNotify`,
+//! Sesja GG bez wejścia/wyjścia – zachowanie klienta GG na Androida 4.39.16:
+//! hub, logowanie `CliLogin`, lista do powiadomień `CliNotify`,
 //! zmiana stanu `CliStatusChange`, odbiór wszystkich pakietów z potwierdzeniami `CliAck`,
 //! ponowne łączenie (5 s, podwajane do 15 min), strażnik pinga (40 s bez odpowiedzi –
 //! rozłączenie), odrzucanie zaproszeń DCC7, obrazki w starym formacie.

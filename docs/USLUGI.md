@@ -1,6 +1,6 @@
 # Usługi HTTP sieci GG w gadu
 
-Żądania jak w kliencie GG na Androida 4.39.16 (interfejsy usług i adresy z analizy klienta). Moduł
+Żądania jak w kliencie GG na Androida 4.39.16. Moduł
 [`services`](../src/services/mod.rs) buduje `HttpRequest`, program wysyła je przez HTTPS (z funkcją
 `tokio` – `net::https`). Token z sesji (`Event::AccessToken`) idzie w nagłówku
 `Authorization: IMToken <token>` **tylko przez HTTPS**; `net::http` odmawia wysłania go zwykłym HTTP.
@@ -23,12 +23,12 @@ Klient pobiera publiczną konfigurację `https://configs.mpa.gg.pl/configs?platf
 Sprawdzone na serwerze (gadu, 2026-12-11): konfiguracja pobiera się bez tokenu, `Urls::from_config`
 czyta 36 adresów; od wbudowanych różnią się tylko końcowym „/” i adresem `iapps.wosp`.
 
-`Urls::default()` ma wartości z konfiguracji wbudowanej w klienta (`assets/configurator.json`) i adresy
-stałe w jego kodzie (`premium-api.gg.pl`, `mobile.gadu-gadu.pl`, `login.gg.pl`).
+`Urls::default()` ma domyślne adresy klienta (także `premium-api.gg.pl`, `mobile.gadu-gadu.pl`,
+`login.gg.pl`).
 
 ## Usługi
 
-Stan: **serwer** – sprawdzone na prawdziwym serwerze (przez dodatek Hejka GG); **klient** – tylko z analizy.
+Stan: **serwer** – sprawdzone na prawdziwym serwerze (przez dodatek Hejka GG); **klient** – zgodne z zachowaniem klienta, niesprawdzone na serwerze.
 
 | Moduł | Usługa | Co | Stan |
 |-------|--------|----|------|

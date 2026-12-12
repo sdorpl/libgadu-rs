@@ -1,5 +1,5 @@
-//! Komunikaty protobuf protokołu GG 11 w postaci z klienta GG na Androida 4.39.16 (nazwy
-//! komunikatów, numery i typy pól ustalone z analizy klienta; kod własny). Komunikaty
+//! Komunikaty protobuf protokołu GG 11 w postaci z klienta GG na Androida 4.39.16 (kod
+//! własny). Komunikaty
 //! klienta mają `encode()` (treść pakietu), serwera – `decode()` (`None` – zły format).
 //!
 //! Dane z serwera są obce: brak wymaganego pola – `None`, teksty z błędnym UTF-8 –

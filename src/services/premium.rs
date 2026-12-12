@@ -4,7 +4,7 @@
 //!   adres stały w kliencie, w konfiguracji `gg-premium`) → JSON `ggPremiumActive` (bool)
 //!   i `ggPremiumEndTime` (koniec okresu, ms od 1970 – sprawdzone na serwerze);
 //! - **limit**: `POST pass/ggpremiumLimit/gg/pl:<numer>` z polem `step` (usługa `passer`;
-//!   odpowiedź JSON – w analizie nie ustalono pól, biblioteka podaje ją bez zmian);
+//!   odpowiedź JSON – pól nie ustalono, biblioteka podaje ją bez zmian);
 //! - **korzyści**: lista z konfiguracji klienta (`ggPremiumBenefits`,
 //!   [`super::ClientSettings`]).
 //!
