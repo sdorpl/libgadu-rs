@@ -314,8 +314,10 @@ impl Rich<'_> {
         } else {
             self.text
         };
-        w.string(5, text)
-            .string(6, &crate::richtext::xhtml(text, self.formats, self.images));
+        w.string(5, text).string(
+            6,
+            &crate::richtext::xhtml(self.text, self.formats, self.images),
+        );
         if let Some(rich) = crate::richtext::attributes(self.formats, self.images) {
             w.bytes(7, &rich);
         }

@@ -34,9 +34,10 @@ pub const USER_AGENT_PREFIX: &str = "Wasky's GGProtocol";
 /// Identyfikator klienta GG na Androida.
 pub const DEFAULT_USER_AGENT: &str = "Wasky's GGProtocol/Android";
 
-/// Nazwa systemu, na którym działa program (z [`std::env::consts::OS`]).
-pub fn os_name() -> &'static str {
-    match std::env::consts::OS {
+/// Nazwa systemu do pokazania z nazwy w stylu [`std::env::consts::OS`] (`linux`,
+/// `windows`, `android`…).
+pub fn os_display_name(os: &str) -> &'static str {
+    match os {
         "linux" => "Linux",
         "windows" => "Windows",
         "android" => "Android",
@@ -49,9 +50,20 @@ pub fn os_name() -> &'static str {
     }
 }
 
+/// Nazwa systemu, na którym działa program (z [`std::env::consts::OS`]; w module WASM –
+/// `Unknown`, wtedy system podaje program – [`user_agent_for`]).
+pub fn os_name() -> &'static str {
+    os_display_name(std::env::consts::OS)
+}
+
+/// Identyfikator klienta dla systemu `os` (nazwa jak [`std::env::consts::OS`]).
+pub fn user_agent_for(os: &str) -> String {
+    format!("{USER_AGENT_PREFIX}/{}", os_display_name(os))
+}
+
 /// Identyfikator klienta z wykrytym systemem, np. `Wasky's GGProtocol/Linux`.
 pub fn detected_user_agent() -> String {
-    format!("{USER_AGENT_PREFIX}/{}", os_name())
+    user_agent_for(std::env::consts::OS)
 }
 /// Wersja (64 bity) i możliwości klienta GG 4.39.16; przy TLS do wersji dochodzi 0x200000.
 pub const DEFAULT_VERSION64: u64 = 431_234_510_420;

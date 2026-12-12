@@ -352,11 +352,13 @@ fn send_image_then_answer_request() {
     let (p, _) = drain(&mut s);
     assert!(!p.iter().any(|p| p.kind == client::SEND_MSG));
 
-    // Pusty tekst – spacja nierozdzielająca, obrazek na pozycji 0; zbyt duży – odmowa.
+    // Pusty tekst – spacja nierozdzielająca (w XHTML sam obrazek), obrazek na pozycji 0; zbyt
+    // duży – odmowa.
     let (_, k2) = s.send_image(55, "", "b.gif", b"GIF89a-b".to_vec()).unwrap();
     let (p, _) = drain(&mut s);
     let m = Message::parse(&p[0].body).unwrap();
     assert_eq!(m.string(5).as_deref(), Some("\u{a0}"));
+    assert_eq!(m.string(6), Some(format!("<img name=\"{}\">", k2.name())));
     assert_eq!(
         gadu::richtext::parse(m.bytes(7).unwrap()).images[0].position,
         0
@@ -417,4 +419,13 @@ fn formatted_and_conference_image() {
         let (p, _) = drain(&mut s);
         assert_eq!(p.iter().any(|p| p.kind == client::SEND_MSG), sent);
     }
+}
+
+#[test]
+fn user_agent_names_system() {
+    use gadu::session::user_agent_for;
+    assert_eq!(user_agent_for("linux"), "Wasky's GGProtocol/Linux");
+    assert_eq!(user_agent_for("windows"), "Wasky's GGProtocol/Windows");
+    assert_eq!(user_agent_for("android"), "Wasky's GGProtocol/Android");
+    assert_eq!(user_agent_for("plan9"), "Wasky's GGProtocol/Unknown");
 }
