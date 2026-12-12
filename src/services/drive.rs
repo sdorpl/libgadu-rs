@@ -8,6 +8,11 @@
 //! 2. `PUT /me/publink` z `X-Gged-Source-Uri` = zakodowane `/me/file/<ścieżka>` → nagłówek
 //!    `X-Gged-Publink-Managed-Link` (publiczny odnośnik);
 //! 3. odnośnik idzie zwykłą wiadomością tekstową (serwer dokleja podgląd – załącznik).
+//!
+//! Dysk GG sprawdza nagłówek `User-Agent` (inny niż klienta GG – HTTP 400 „invalid user
+//! agent”); klient GG wysyła `GG-Android/<wersja> (OS;Android;<SDK>) (HWD;<producent>;<model>;
+//! <wersja systemu>)` – sprawdzone na prawdziwym serwerze 2026-12-12 z tym formatem i innym
+//! systemem. Ścieżka w `X-Gged-Target-Path` jest zakodowana jak w adresie ([`read_upload`]).
 
 use super::{HttpRequest, Reply, Token, Urls, encode, key};
 
@@ -49,10 +54,44 @@ pub fn read_upload(r: &Reply) -> Result<String, bool> {
     if r.status == 507 {
         return Err(true);
     }
+    // Serwer podaje ścieżkę zakodowaną jak w adresie; klient GG ją dekoduje
+    // i obcina początkowy `/` – inaczej odnośnik dostałby ścieżkę zakodowaną drugi raz.
     match (r.ok(), r.header("X-Gged-Target-Path")) {
-        (true, Some(p)) if !p.is_empty() && p.len() <= 4096 => Ok(p.to_owned()),
+        (true, Some(p)) if !p.is_empty() && p.len() <= 4096 => {
+            let path = url_decode(p).ok_or(false)?;
+            let path = path.strip_prefix('/').unwrap_or(&path);
+            if path.is_empty() || path.chars().any(char::is_control) {
+                return Err(false);
+            }
+            Ok(path.to_owned())
+        }
         _ => Err(false),
     }
+}
+
+/// Dekodowanie adresowe (`%XX`, `+` – spacja); błędne kodowanie albo nie UTF-8 – `None`.
+fn url_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 pub fn publink(urls: &Urls, token: &Token, target_path: &str) -> Option<HttpRequest> {
@@ -252,6 +291,17 @@ mod tests {
             body: vec![],
         };
         assert_eq!(read_upload(&rep), Ok("OUTBOX/a.ogg".into()));
+        // Ścieżka zakodowana jak w adresie (prawdziwy serwer, 2026-12-12) – dekodowana, bez `/`.
+        let rep = Reply {
+            status: 201,
+            headers: vec![(
+                "X-Gged-Target-Path".into(),
+                "%2Fuser%2FWys%C5%82ane%2Fa+b.txt".into(),
+            )],
+            body: vec![],
+        };
+        assert_eq!(read_upload(&rep), Ok("user/Wysłane/a b.txt".into()));
+        assert_eq!(url_decode("%zz"), None);
         let p = publink(&u, &t, "OUTBOX/a.ogg").unwrap();
         assert!(p.headers.contains(&(
             "X-Gged-Source-Uri".into(),
