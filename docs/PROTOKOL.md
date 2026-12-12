@@ -1,7 +1,7 @@
 # Protokół GG 11 w gadu (libgadu-rs)
 
 Opis zachowania, które biblioteka odtwarza 1:1 z klienta GG na Androida 4.39.16
-(identyfikator „Wasky's GGProtocol/Android”, transport TCP/TLS, komunikaty protobuf) – numery pakietów
+(identyfikator `GG-Android/4.39.16 (OS;…) (HWD;…)`, transport TCP/TLS, komunikaty protobuf) – numery pakietów
 i pól, typy, kolejność kroków, stałe; kod jest własny. Usługi HTTP – [`USLUGI.md`](USLUGI.md).
 
 Stan sprawdzenia: **prawdziwy serwer, numer testowy, 2026-12-11** (`examples/live.rs`): hub
@@ -38,7 +38,7 @@ Serwer wita `0x01` (ziarno 4 B) albo `0x9c` `SrvWelcome` (1 ziarno, 2 klucz). Kl
 | 1 `zoneId` | tekst | `pl` |
 | 2 `userId` | bajty | numer: `00`, długość, cyfry |
 | 4 `hashAlgorithm` | varint | **5 – hasło jawnym tekstem** (pole 35, tylko przez TLS) |
-| 7 `userAgent` | tekst | `Wasky's GGProtocol/<system>` – system wykryty przy kompilacji (`Linux`, `Windows`, `Android`…; serwer pokazuje go w liście sesji numeru); klient GG: `Android` |
+| 7 `userAgent` | tekst | `GG-Android/4.39.16 (OS;<system>;0) (HWD;<urządzenie>;<system>;0)` – ten sam co w nagłówku `User-Agent` usług HTTP; system prawdziwy (lista sesji numeru); klient GG: `(OS;Android;<API>) (HWD;<producent>;<model>;<wersja>)`. Serwer wysyła zdarzenia powiadomień i zaproszeń tylko sesjom z tym formatem (sprawdzone 2026-12-12; z dawnym `Wasky's GGProtocol/…` – żadnych) |
 | 8 `status` | fixed32 | stan z wariantem opisu i flagą `0x4000`; „bez zmiany” – `0x2400 \| stan` |
 | 9 `description` | tekst | opis (pomijany przy „bez zmiany”) |
 | 18 `loginToken` | tekst | token logowania (klient GG go nie ustawia; pole obsługiwane) |

@@ -28,11 +28,12 @@ pub const PING_WATCHDOG_MS: u64 = 40_000;
 /// Opóźnienie rozłączenia po zmianie stanu na niedostępny (pakiet zdąży wyjść).
 pub const LOGOUT_DELAY_MS: u64 = 1_000;
 
-/// Identyfikator klienta zgłaszany przez klienta GG na Androida (przedrostek; za ukośnikiem –
-/// system, który serwer pokazuje w liście sesji numeru).
-pub const USER_AGENT_PREFIX: &str = "Wasky's GGProtocol";
-/// Identyfikator klienta GG na Androida.
-pub const DEFAULT_USER_AGENT: &str = "Wasky's GGProtocol/Android";
+/// Wersja klienta GG na Androida, którego zachowanie odtwarza biblioteka.
+pub const CLIENT_VERSION: &str = "4.39.16";
+/// Przedrostek identyfikatora klienta GG na Androida (logowanie, hub i usługi HTTP).
+pub const USER_AGENT_PREFIX: &str = "GG-Android";
+/// Identyfikator klienta GG na Androida (wzór; [`user_agent_for`] wstawia prawdziwy system).
+pub const DEFAULT_USER_AGENT: &str = "GG-Android/4.39.16 (OS;Android;0) (HWD;PC;Android;0)";
 
 /// Nazwa systemu do pokazania z nazwy w stylu [`std::env::consts::OS`] (`linux`,
 /// `windows`, `android`…).
@@ -56,12 +57,35 @@ pub fn os_name() -> &'static str {
     os_display_name(std::env::consts::OS)
 }
 
-/// Identyfikator klienta dla systemu `os` (nazwa jak [`std::env::consts::OS`]).
+/// Identyfikator klienta dla systemu `os` (nazwa jak [`std::env::consts::OS`]) – format klienta GG
+/// `GG-Android/<wersja> (OS;<system>;<API>) (HWD;<urządzenie>;<model>;<wersja systemu>)`.
+/// Serwer wysyła powiadomienia i zaproszenia (`notifications/*`, `invitations/*`) tylko sesjom
+/// z tym formatem, a Dysk GG bez niego odmawia („invalid user agent”) – sprawdzone na prawdziwym
+/// serwerze 2026-12-12; system zostaje prawdziwy (lista sesji numeru).
 pub fn user_agent_for(os: &str) -> String {
-    format!("{USER_AGENT_PREFIX}/{}", os_display_name(os))
+    user_agent_with(os_display_name(os), "PC")
 }
 
-/// Identyfikator klienta z wykrytym systemem, np. `Wasky's GGProtocol/Linux`.
+/// Identyfikator klienta z nazwą systemu do pokazania i nazwą urządzenia (np. programu).
+/// Znaki `;`, `(`, `)` i sterujące są pomijane.
+pub fn user_agent_with(os: &str, device: &str) -> String {
+    let clean = |s: &str| -> String {
+        let s: String = s
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, ';' | '(' | ')'))
+            .take(48)
+            .collect();
+        if s.trim().is_empty() {
+            "Unknown".into()
+        } else {
+            s.trim().to_owned()
+        }
+    };
+    let (os, device) = (clean(os), clean(device));
+    format!("{USER_AGENT_PREFIX}/{CLIENT_VERSION} (OS;{os};0) (HWD;{device};{os};0)")
+}
+
+/// Identyfikator klienta z wykrytym systemem, np. `GG-Android/4.39.16 (OS;Linux;0) (HWD;PC;Linux;0)`.
 pub fn detected_user_agent() -> String {
     user_agent_for(std::env::consts::OS)
 }

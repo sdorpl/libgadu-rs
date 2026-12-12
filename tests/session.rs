@@ -42,10 +42,11 @@ fn logged_in(contacts: Vec<(u32, u32)>) -> Session {
     let Action::HubRequest { url } = &a[0] else {
         panic!("{a:?}")
     };
-    let os = gadu::session::os_name();
-    assert!(url.ends_with(&format!(
-        "&tls2=1&version=Wasky%27s%20GGProtocol%2F{os}&fmnumber=1234"
-    )));
+    assert!(
+        url.contains("&tls2=1&version=GG-Android%2F4.39.16%20%28OS%3B"),
+        "{url}"
+    );
+    assert!(url.ends_with("&fmnumber=1234"), "{url}");
     s.hub_reply(Ok("0 1 127.0.0.1:443 127.0.0.1"), 0);
     let (_, a) = drain(&mut s);
     assert_eq!(
@@ -424,8 +425,17 @@ fn formatted_and_conference_image() {
 #[test]
 fn user_agent_names_system() {
     use gadu::session::user_agent_for;
-    assert_eq!(user_agent_for("linux"), "Wasky's GGProtocol/Linux");
-    assert_eq!(user_agent_for("windows"), "Wasky's GGProtocol/Windows");
-    assert_eq!(user_agent_for("android"), "Wasky's GGProtocol/Android");
-    assert_eq!(user_agent_for("plan9"), "Wasky's GGProtocol/Unknown");
+    assert_eq!(
+        user_agent_for("linux"),
+        "GG-Android/4.39.16 (OS;Linux;0) (HWD;PC;Linux;0)"
+    );
+    assert_eq!(
+        user_agent_for("windows"),
+        "GG-Android/4.39.16 (OS;Windows;0) (HWD;PC;Windows;0)"
+    );
+    assert!(user_agent_for("plan9").contains("(OS;Unknown;0)"));
+    assert_eq!(
+        gadu::session::user_agent_with("Linux", "Hejka (IM); x"),
+        "GG-Android/4.39.16 (OS;Linux;0) (HWD;Hejka IM x;Linux;0)"
+    );
 }
