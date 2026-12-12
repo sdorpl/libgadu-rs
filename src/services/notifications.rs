@@ -18,7 +18,7 @@
 //!
 //! Klient GG na zaproszenie od osoby:
 //!
-//! - **przyjmij** – dodaje nadawcę do listy kontaktów (program: [`super::contacts`]) i ustawia
+//! - **przyjmij** – dodaje nadawcę do listy kontaktów ([`super::contact_list::add_contact`]) i ustawia
 //!   powiadomieniu `NS_READ` (zaproszenia nie zmienia – [`accept`]);
 //! - **odrzuć** – zaproszenie `rejected` (z `additionalStatus` przycisku) i `NS_DELETED`
 //!   ([`reject`]); **ukryj** – `hidden` i `NS_DELETED` ([`hide`]).
@@ -184,6 +184,8 @@ pub struct Notification {
     pub sender: Option<u32>,
     /// Argumenty szablonu (wartości tekstem).
     pub args: BTreeMap<String, String>,
+    /// Całe powiadomienie z serwera – z niego szablon czyta pola tekstowe.
+    pub raw: Value,
 }
 
 impl Notification {
@@ -241,6 +243,7 @@ impl Notification {
             template: clean(v.get("template"), MAX_FIELD, false),
             sender,
             args,
+            raw: v.clone(),
         })
     }
 
@@ -252,6 +255,244 @@ impl Notification {
             .map(String::as_str)
             .filter(|s| !s.is_empty())
     }
+}
+
+/// Pole szablonu (`fields.<nazwa>.type`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Field {
+    /// `text`: wartość z powiadomienia (`textField` – `klucz` albo `obiekt.klucz`), najwyżej
+    /// `wordsLimit` słów (0 – bez limitu).
+    Text {
+        object: Option<String>,
+        key: String,
+        words_limit: usize,
+    },
+    /// `user`: nazwa nadawcy – z listy kontaktów, inaczej `args[nick]`, inaczej numer.
+    User {
+        nick: String,
+    },
+    /// `dict`: etykieta ze słownika `dict_id` dla `args[id]` (słownik co najmniej w wersji
+    /// `min_version`); bez niej klient powiadomienia nie pokazuje.
+    Dict {
+        dict_id: String,
+        id: String,
+        min_version: i64,
+    },
+    Unknown,
+}
+
+/// Szablon treści powiadomienia (`notificationsTemplatesUrl`): tekst `body.pl[0].template.plain`
+/// z polami `%nazwa.N%` i ikona `fields.icon.id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Template {
+    /// Kawałki tekstu przeplatane polami: `parts.len() == fields.len() + 1`.
+    pub parts: Vec<String>,
+    pub fields: Vec<Field>,
+    pub icon: Option<String>,
+}
+
+/// Część po kropce (`obiekt.klucz` → `klucz`), jak w kliencie.
+fn after_dot(s: &str) -> String {
+    s.split('.').nth(1).unwrap_or(s).to_owned()
+}
+
+impl Template {
+    fn parse(v: &Value) -> Option<Self> {
+        let fields_def = v.get("fields")?;
+        let plain = v
+            .get("body")?
+            .get("pl")?
+            .get(0)?
+            .get("template")?
+            .get("plain")?
+            .as_str()?;
+        let plain: String = plain.chars().take(MAX_TEXT).collect();
+        let mut parts = Vec::new();
+        let mut fields = Vec::new();
+        let mut rest = plain.as_str();
+        let mut current = String::new();
+        // Pole: `%` + nazwa (bez białych znaków) + dowolny znak + cyfry + `%`.
+        while let Some(start) = rest.find('%') {
+            let after = &rest[start + 1..];
+            let token = after
+                .find(|c: char| c == '%' || c.is_whitespace())
+                .filter(|&e| after[e..].starts_with('%'))
+                .map(|e| &after[..e]);
+            let name = token.and_then(|t| {
+                let digits = t.len() - t.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+                let head = &t[..t.len() - digits];
+                let mut chars = head.chars();
+                chars.next_back()?;
+                let name = chars.as_str();
+                (digits > 0 && !name.is_empty()).then_some(name)
+            });
+            match (token, name) {
+                (Some(t), Some(name)) if fields.len() < MAX_ARGS => {
+                    current.push_str(&rest[..start]);
+                    parts.push(std::mem::take(&mut current));
+                    fields.push(Field::parse(fields_def.get(name)));
+                    rest = &after[t.len() + 1..];
+                }
+                _ => {
+                    current.push_str(&rest[..=start]);
+                    rest = after;
+                }
+            }
+        }
+        current.push_str(rest);
+        parts.push(current);
+        Some(Self {
+            parts,
+            fields,
+            icon: fields_def
+                .get("icon")
+                .and_then(|i| i.get("id"))
+                .map(|i| clean(Some(i), MAX_ID, false)),
+        })
+    }
+
+    /// Treść powiadomienia; `None`, gdy pole słownikowe nie ma wartości (klient wtedy
+    /// powiadomienia nie pokazuje).
+    pub fn render(&self, n: &Notification, lookup: &impl Lookup) -> Option<String> {
+        let mut out = self.parts[0].clone();
+        for (f, part) in self.fields.iter().zip(&self.parts[1..]) {
+            let value = match f {
+                Field::Text {
+                    object,
+                    key,
+                    words_limit,
+                } => {
+                    let src = match object {
+                        Some(o) => n.raw.get(o)?,
+                        None => &n.raw,
+                    };
+                    let v = match src.get(key)? {
+                        Value::String(s) => s.clone(),
+                        Value::Number(x) => x.to_string(),
+                        _ => return None,
+                    };
+                    let words: Vec<&str> = v.split_whitespace().collect();
+                    if *words_limit > 0 && words.len() > *words_limit {
+                        words[..*words_limit].join(" ")
+                    } else {
+                        v
+                    }
+                }
+                Field::User { nick } => match n.sender {
+                    Some(uin) => lookup
+                        .contact_name(uin)
+                        .or_else(|| n.args.get(nick).cloned())
+                        .unwrap_or_else(|| uin.to_string()),
+                    None => n.args.get(nick).cloned().unwrap_or_default(),
+                },
+                Field::Dict {
+                    dict_id,
+                    id,
+                    min_version,
+                } => {
+                    let id: i64 = n.args.get(id)?.parse().ok()?;
+                    lookup
+                        .dictionary(dict_id, id, *min_version)
+                        .filter(|s| !s.is_empty())?
+                }
+                Field::Unknown => String::new(),
+            };
+            out.push_str(&clean(Some(&Value::String(value)), MAX_TEXT, true));
+            out.push_str(part);
+        }
+        Some(out)
+    }
+}
+
+impl Field {
+    fn parse(v: Option<&Value>) -> Self {
+        let Some(v) = v else { return Self::Unknown };
+        let s = |k: &str| v.get(k).and_then(Value::as_str);
+        match s("type") {
+            Some("text") => match s("textField") {
+                Some(tf) => {
+                    let mut it = tf.split('.');
+                    let (object, key) = match (it.next(), it.next(), it.next()) {
+                        (Some(o), Some(k), None) => (Some(o.to_owned()), k.to_owned()),
+                        _ => (None, tf.to_owned()),
+                    };
+                    Self::Text {
+                        object,
+                        key,
+                        words_limit: v
+                            .get("wordsLimit")
+                            .and_then(Value::as_u64)
+                            .map_or(0, |n| n.min(1000) as usize),
+                    }
+                }
+                None => Self::Unknown,
+            },
+            Some("user") => match s("nickField") {
+                Some(nf) => Self::User {
+                    nick: after_dot(nf),
+                },
+                None => Self::Unknown,
+            },
+            Some("dict") => match (s("idField"), s("dictId")) {
+                (Some(idf), Some(d)) => Self::Dict {
+                    dict_id: d.chars().take(MAX_ID).collect(),
+                    id: after_dot(idf),
+                    min_version: v.get("minVersion").and_then(Value::as_i64).unwrap_or(0),
+                },
+                _ => Self::Unknown,
+            },
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Dane programu potrzebne do treści powiadomień.
+pub trait Lookup {
+    /// Nazwa kontaktu z listy.
+    fn contact_name(&self, uin: u32) -> Option<String>;
+    /// Etykieta wpisu słownika (słownik w wersji co najmniej `min_version`; inaczej program
+    /// pobiera go od nowa – [`misc::dictionary`], [`parse_dictionary`]).
+    fn dictionary(&self, dict_id: &str, id: i64, min_version: i64) -> Option<String>;
+}
+
+/// Szablony z odpowiedzi `notificationsTemplatesUrl` (`templates` – także w `result`).
+pub fn parse_templates(body: &[u8]) -> Option<BTreeMap<String, Template>> {
+    let v = json(body)?;
+    let t = v
+        .get("templates")
+        .or_else(|| v.get("result").and_then(|r| r.get("templates")))?
+        .as_object()?;
+    Some(
+        t.iter()
+            .take(MAX_ITEMS)
+            .filter_map(|(k, v)| Some((k.chars().take(MAX_ID).collect(), Template::parse(v)?)))
+            .collect(),
+    )
+}
+
+/// Słownik (`dictionariesUrl`): `result.version`, `result.items[]` (`id`, `label`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dictionary {
+    pub version: i64,
+    pub labels: BTreeMap<i64, String>,
+}
+
+pub fn parse_dictionary(body: &[u8]) -> Option<Dictionary> {
+    let r = json(body)?.get("result")?.clone();
+    let items = r.get("items")?.as_array()?;
+    Some(Dictionary {
+        version: r.get("version").and_then(Value::as_i64).unwrap_or(0),
+        labels: items
+            .iter()
+            .take(10_000)
+            .filter_map(|i| {
+                Some((
+                    i.get("id")?.as_i64()?,
+                    clean(i.get("label"), MAX_FIELD, false),
+                ))
+            })
+            .collect(),
+    })
 }
 
 /// Przycisk zaproszenia: stan, na który przechodzi, i dodatkowy kod dla serwera.
@@ -454,7 +695,7 @@ pub fn postpone_all(
 }
 
 /// Przyjęcie zaproszenia do znajomych: klient GG zaproszenia nie zmienia, tylko dodaje nadawcę
-/// do listy kontaktów (to robi program – [`contacts::post_changes`]) i ustawia `NS_READ`.
+/// do listy kontaktów ([`super::contact_list::add_contact`]) i ustawia `NS_READ`.
 pub fn accept(urls: &Urls, token: &Token, uin: u32, n: &Notification) -> Option<HttpRequest> {
     mark_read(urls, token, uin, n)
 }
@@ -586,6 +827,47 @@ mod tests {
         );
         assert!(parse_event("vegas/roulette_result", "{}").is_none());
         assert!(parse_event(EVENT_NEW, "nie json").is_none());
+    }
+
+    struct L;
+    impl Lookup for L {
+        fn contact_name(&self, uin: u32) -> Option<String> {
+            (uin == 55).then(|| "Ala z listy".into())
+        }
+        fn dictionary(&self, d: &str, id: i64, _: i64) -> Option<String> {
+            (d == "cities" && id == 3).then(|| "Kraków".into())
+        }
+    }
+
+    #[test]
+    fn renders_template() {
+        let body = serde_json::json!({"templates": {"inv": {
+            "fields": {
+                "user": {"type": "user", "idField": "args.uin", "nickField": "args.nick"},
+                "city": {"type": "dict", "idField": "args.city", "dictId": "cities"},
+                "msg": {"type": "text", "textField": "args.text", "wordsLimit": 2},
+                "icon": {"id": "ikona"}
+            },
+            "body": {"pl": [{"template": {"plain": "%user.1% z %city.2% pisze: %msg.3% (100%)"}}]}
+        }}});
+        let t = parse_templates(body.to_string().as_bytes()).unwrap();
+        let t = &t["inv"];
+        assert_eq!(t.icon.as_deref(), Some("ikona"));
+        let mut v = note("NS_RECEIVED");
+        v["args"] = serde_json::json!({"city": 3, "text": "jeden dwa trzy", "nick": "ala1"});
+        let n = Notification::parse(&v).unwrap();
+        assert_eq!(
+            t.render(&n, &L).as_deref(),
+            Some("Ala z listy z Kraków pisze: jeden dwa (100%)")
+        );
+        v["sender"] = serde_json::json!({"id": 66});
+        let n = Notification::parse(&v).unwrap();
+        assert!(t.render(&n, &L).unwrap().starts_with("ala1 z"));
+        v["args"]["city"] = serde_json::json!(4);
+        assert!(t.render(&Notification::parse(&v).unwrap(), &L).is_none());
+        let d = parse_dictionary(br#"{"result":{"version":2,"items":[{"id":3,"label":"X"}]}}"#)
+            .unwrap();
+        assert_eq!((d.version, d.labels[&3].as_str()), (2, "X"));
     }
 
     #[test]

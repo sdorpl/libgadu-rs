@@ -160,22 +160,131 @@ pub fn parse(b: &[u8]) -> RichText {
     out
 }
 
-/// Blok 2 z zapowiedziami obrazków (flaga 0x80, bajty 0x09 0x01 jak w libgadu, rozmiar,
-/// CRC32). `None`, gdy nie ma obrazków albo blok nie mieści się w długości `u16`.
+/// Flagi atrybutu tekstu (jak w libgadu).
+pub mod flag {
+    pub const BOLD: u8 = 0x01;
+    pub const ITALIC: u8 = 0x02;
+    pub const UNDERLINE: u8 = 0x04;
+    pub const COLOR: u8 = 0x08;
+    pub const IMAGE: u8 = 0x80;
+}
+
+/// Blok 2: atrybuty tekstu i zapowiedzi obrazków, posortowane według pozycji (obrazek:
+/// flaga 0x80, bajty 0x09 0x01 jak w libgadu, rozmiar, CRC32). Atrybut działa od swojej
+/// pozycji do następnego; gdy pierwszy nie stoi na 0, na początku – zwykły tekst. Flaga
+/// obrazka w `formats` jest pomijana. `None`, gdy nie ma czego zapisać albo blok nie mieści
+/// się w długości `u16`.
+pub fn attributes(formats: &[Format], images: &[ImageRef]) -> Option<Vec<u8>> {
+    if formats.is_empty() && images.is_empty() {
+        return None;
+    }
+    let mut entries: Vec<(u16, u8, Vec<u8>)> = Vec::new();
+    let mut fs: Vec<Format> = formats.to_vec();
+    fs.sort_by_key(|f| f.position);
+    fs.dedup_by_key(|f| f.position);
+    if !fs.is_empty() && fs[0].position != 0 {
+        entries.push((0, 0, Vec::new()));
+    }
+    for f in fs {
+        let mut flags = f.flags & !flag::IMAGE & !flag::COLOR;
+        let mut extra = Vec::new();
+        if let Some(c) = f.color {
+            flags |= flag::COLOR;
+            extra.extend_from_slice(&c);
+        }
+        entries.push((f.position, flags, extra));
+    }
+    for i in images {
+        let mut extra = vec![0x09, 0x01];
+        extra.extend_from_slice(&i.key.size.to_le_bytes());
+        extra.extend_from_slice(&i.key.crc.to_le_bytes());
+        entries.push((i.position, flag::IMAGE, extra));
+    }
+    // Stabilnie: przy tej samej pozycji format przed obrazkiem.
+    entries.sort_by_key(|e| e.0);
+    let mut body = Vec::new();
+    for (pos, flags, extra) in entries {
+        body.extend_from_slice(&pos.to_le_bytes());
+        body.push(flags);
+        body.extend_from_slice(&extra);
+    }
+    let len = u16::try_from(body.len()).ok()?;
+    let mut d = vec![BLOCK_ATTRIBUTES];
+    d.extend_from_slice(&len.to_le_bytes());
+    d.extend_from_slice(&body);
+    Some(d)
+}
+
+/// Blok 2 z samymi zapowiedziami obrazków.
 pub fn image_attributes(images: &[ImageRef]) -> Option<Vec<u8>> {
     if images.is_empty() {
         return None;
     }
-    let len = u16::try_from(images.len() * 13).ok()?;
-    let mut d = vec![BLOCK_ATTRIBUTES];
-    d.extend_from_slice(&len.to_le_bytes());
-    for i in images {
-        d.extend_from_slice(&i.position.to_le_bytes());
-        d.extend_from_slice(&[0x80, 0x09, 0x01]);
-        d.extend_from_slice(&i.key.size.to_le_bytes());
-        d.extend_from_slice(&i.key.crc.to_le_bytes());
+    attributes(&[], images)
+}
+
+fn escape(out: &mut String, c: char) {
+    match c {
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        '&' => out.push_str("&amp;"),
+        '"' => out.push_str("&quot;"),
+        '\n' => out.push_str("<br>"),
+        '\r' => {}
+        c => out.push(c),
     }
-    Some(d)
+}
+
+/// XHTML (pole 6) dla klientów GG na komputer: tekst ze znakami ucieczki, odcinki
+/// z formatowaniem w `<span style>`, obrazki `<img name>` na swoich pozycjach (pozycje
+/// liczone w znakach tekstu).
+pub fn xhtml(text: &str, formats: &[Format], images: &[ImageRef]) -> String {
+    let mut fs: Vec<Format> = formats.to_vec();
+    fs.sort_by_key(|f| f.position);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut open = false;
+    let mut next_format = 0;
+    for pos in 0..=chars.len() {
+        let mut fmt = None;
+        while next_format < fs.len() && usize::from(fs[next_format].position) <= pos {
+            fmt = Some(fs[next_format]);
+            next_format += 1;
+        }
+        if let Some(f) = fmt {
+            if open {
+                out.push_str("</span>");
+                open = false;
+            }
+            let mut style = String::new();
+            if f.flags & flag::BOLD != 0 {
+                style.push_str("font-weight:bold;");
+            }
+            if f.flags & flag::ITALIC != 0 {
+                style.push_str("font-style:italic;");
+            }
+            if f.flags & flag::UNDERLINE != 0 {
+                style.push_str("text-decoration:underline;");
+            }
+            if let Some([r, g, b]) = f.color {
+                style.push_str(&format!("color:#{r:02x}{g:02x}{b:02x};"));
+            }
+            if !style.is_empty() && pos < chars.len() {
+                out.push_str(&format!("<span style=\"{style}\">"));
+                open = true;
+            }
+        }
+        for i in images.iter().filter(|i| usize::from(i.position) == pos) {
+            out.push_str(&format!("<img name=\"{}\">", i.key.name()));
+        }
+        if let Some(&c) = chars.get(pos) {
+            escape(&mut out, c);
+        }
+    }
+    if open {
+        out.push_str("</span>");
+    }
+    out
 }
 
 /// Stary pakiet wiadomości z danymi obrazka: adresat, numer 0, klasa 0x28, bajt 0, dane.
@@ -202,14 +311,17 @@ pub fn image_request(to: u32, key: ImageKey) -> Vec<u8> {
 /// o długość nazwy bez jednego znaku – jak klient GG).
 pub fn image_reply(to: u32, file_name: &str, data: &[u8]) -> Vec<Vec<u8>> {
     let key = ImageKey::of(data);
+    // Nazwa – w CP1250 (tak ją czyta odbiorca), bez zera w środku.
+    let name: Vec<u8> = cp1250::to_cp1250(file_name)
+        .into_iter()
+        .filter(|&b| b != 0)
+        .collect();
     let mut out = Vec::new();
     let mut offset = 0;
     loop {
         let first = offset == 0;
         let room = if first {
-            CHUNK
-                .saturating_sub(file_name.len().saturating_sub(1))
-                .max(1)
+            CHUNK.saturating_sub(name.len().saturating_sub(1)).max(1)
         } else {
             CHUNK
         };
@@ -222,7 +334,7 @@ pub fn image_reply(to: u32, file_name: &str, data: &[u8]) -> Vec<Vec<u8>> {
         d.extend_from_slice(&key.size.to_le_bytes());
         d.extend_from_slice(&key.crc.to_le_bytes());
         if first {
-            d.extend_from_slice(file_name.as_bytes());
+            d.extend_from_slice(&name);
             d.push(0);
         }
         d.extend_from_slice(&data[offset..offset + n]);
@@ -254,7 +366,17 @@ pub struct Image {
 #[derive(Debug, Default)]
 pub struct Images {
     expected: HashMap<ImageKey, Option<Incoming>>,
-    own: HashMap<ImageKey, (String, Vec<u8>)>,
+    own: HashMap<ImageKey, Own>,
+}
+
+/// Własny obrazek: nazwa, dane, czy z konferencji (wtedy odpowiadamy każdemu uczestnikowi
+/// raz i trzymamy go do końca sesji) i komu już wysłany.
+#[derive(Debug)]
+struct Own {
+    name: String,
+    data: Vec<u8>,
+    shared: bool,
+    sent_to: Vec<u32>,
 }
 
 impl Images {
@@ -290,8 +412,17 @@ impl Images {
     }
 
     /// Własny obrazek do wysłania na prośbę rozmówcy. Pusty, większy niż [`MAX_IMAGE`]
-    /// albo ponad [`MAX_PENDING`] czekających – `None`.
+    /// albo ponad 64 czekających – `None`.
     pub fn register(&mut self, name: &str, data: Vec<u8>) -> Option<ImageKey> {
+        self.register_as(name, data, false)
+    }
+
+    /// Obrazek wysłany do konferencji – każdy uczestnik może poprosić raz.
+    pub fn register_shared(&mut self, name: &str, data: Vec<u8>) -> Option<ImageKey> {
+        self.register_as(name, data, true)
+    }
+
+    fn register_as(&mut self, name: &str, data: Vec<u8>, shared: bool) -> Option<ImageKey> {
         if data.is_empty() || data.len() > MAX_IMAGE as usize {
             return None;
         }
@@ -299,14 +430,30 @@ impl Images {
         if !self.own.contains_key(&key) && self.own.len() >= MAX_PENDING {
             return None;
         }
-        self.own.insert(key, (name.to_owned(), data));
+        self.own.insert(
+            key,
+            Own {
+                name: name.to_owned(),
+                data,
+                shared,
+                sent_to: Vec::new(),
+            },
+        );
         Some(key)
     }
 
     /// Prośba rozmówcy: pakiety z obrazkiem (klient GG usuwa obrazek po wysłaniu).
     pub fn request(&mut self, from: u32, key: ImageKey) -> Option<Vec<Vec<u8>>> {
-        let (name, data) = self.own.remove(&key)?;
-        Some(image_reply(from, &name, &data))
+        let own = self.own.get_mut(&key)?;
+        if !own.shared {
+            let own = self.own.remove(&key)?;
+            return Some(image_reply(from, &own.name, &own.data));
+        }
+        if own.sent_to.contains(&from) || own.sent_to.len() >= 1000 {
+            return None;
+        }
+        own.sent_to.push(from);
+        Some(image_reply(from, &own.name, &own.data))
     }
 
     pub fn clear(&mut self) {
@@ -348,7 +495,7 @@ mod tests {
     #[test]
     fn image_round_trip() {
         let data: Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
-        let packets = image_reply(7, "a.png", &data);
+        let packets = image_reply(7, "żółw.png", &data);
         assert_eq!(packets.len(), 3);
         let mut imgs = Images::default();
         let key = ImageKey::of(&data);
@@ -365,7 +512,7 @@ mod tests {
             got = imgs.part(k, name, &chunk).or(got);
         }
         let img = got.unwrap();
-        assert_eq!((img.name.as_str(), img.data), ("a.png", data));
+        assert_eq!((img.name.as_str(), img.data), ("żółw.png", data));
         // obrazek, o który nie proszono – pominięty
         assert!(imgs.part(key, Some("x".into()), &[1]).is_none());
     }
@@ -378,6 +525,48 @@ mod tests {
         assert_eq!(parse(&block).images, refs);
         assert!(image_attributes(&[]).is_none());
         assert_eq!(key.name(), format!("{:08x}{:08x}", key.crc, 3));
+    }
+
+    #[test]
+    fn formats_and_xhtml() {
+        let key = ImageKey::of(b"abc");
+        let f = [
+            Format {
+                position: 2,
+                flags: flag::BOLD,
+                color: Some([255, 0, 0]),
+            },
+            Format {
+                position: 4,
+                flags: 0,
+                color: None,
+            },
+        ];
+        let img = [ImageRef { position: 5, key }];
+        let block = super::attributes(&f, &img).unwrap();
+        let r = parse(&block);
+        assert_eq!(r.images, img);
+        assert_eq!(r.formats.len(), 3);
+        assert_eq!(r.formats[0].position, 0);
+        assert_eq!(r.formats[1].flags, flag::BOLD | flag::COLOR);
+        assert_eq!(r.formats[1].color, Some([255, 0, 0]));
+        assert_eq!(
+            xhtml("a<bcd e", &f, &img),
+            format!(
+                "a&lt;<span style=\"font-weight:bold;color:#ff0000;\">bc</span>d<img name=\"{}\"> e",
+                key.name()
+            )
+        );
+        assert!(super::attributes(&[], &[]).is_none());
+    }
+
+    #[test]
+    fn shared_image_once_per_member() {
+        let mut im = Images::default();
+        let key = im.register_shared("k.gif", b"GIF89a".to_vec()).unwrap();
+        assert!(im.request(1, key).is_some());
+        assert!(im.request(1, key).is_none());
+        assert!(im.request(2, key).is_some());
     }
 
     #[test]

@@ -42,7 +42,10 @@ fn logged_in(contacts: Vec<(u32, u32)>) -> Session {
     let Action::HubRequest { url } = &a[0] else {
         panic!("{a:?}")
     };
-    assert!(url.ends_with("&tls2=1&version=Wasky%27s%20GGProtocol%2FAndroid&fmnumber=1234"));
+    let os = gadu::session::os_name();
+    assert!(url.ends_with(&format!(
+        "&tls2=1&version=Wasky%27s%20GGProtocol%2F{os}&fmnumber=1234"
+    )));
     s.hub_reply(Ok("0 1 127.0.0.1:443 127.0.0.1"), 0);
     let (_, a) = drain(&mut s);
     assert_eq!(
@@ -63,7 +66,10 @@ fn logged_in(contacts: Vec<(u32, u32)>) -> Session {
     let m = Message::parse(&p[0].body).unwrap();
     assert_eq!(m.bytes(2), Some(&proto_uin(1234)[..]));
     assert_eq!(m.int(4), Some(5));
-    assert_eq!(m.string(7).as_deref(), Some("Wasky's GGProtocol/Android"));
+    assert_eq!(
+        m.string(7).as_deref(),
+        Some(gadu::session::detected_user_agent().as_str())
+    );
     assert_eq!(m.int(8), Some(0x4004)); // dostępny z opisem + flaga opisu
     assert_eq!(m.string(9).as_deref(), Some("opis"));
     assert_eq!(m.int(21), Some(7));
@@ -359,4 +365,56 @@ fn send_image_then_answer_request() {
     let big = vec![0; gadu::richtext::MAX_IMAGE as usize + 1];
     assert!(s.send_image(55, "", "c", big).is_none());
     assert!(s.send_image(0, "", "c", b"x".to_vec()).is_none());
+}
+
+#[test]
+fn formatted_and_conference_image() {
+    use gadu::richtext::{Format, ImageKey, flag, parse};
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    let f = [Format {
+        position: 0,
+        flags: flag::BOLD,
+        color: None,
+    }];
+    s.send_formatted(55, "hej", &f).unwrap();
+    let (p, _) = drain(&mut s);
+    let m = Message::parse(&p[0].body).unwrap();
+    assert_eq!(
+        m.string(6).as_deref(),
+        Some("<span style=\"font-weight:bold;\">hej</span>")
+    );
+    assert_eq!(parse(m.bytes(7).unwrap()).formats[0].flags, flag::BOLD);
+    // pozycja za tekstem – odmowa
+    let bad = [Format {
+        position: 9,
+        flags: 0,
+        color: None,
+    }];
+    assert!(s.send_formatted(55, "hej", &bad).is_none());
+
+    let (_, key) = s
+        .send_conference_image(0xabc, "", "k.gif", b"GIF89a-k".to_vec())
+        .unwrap();
+    assert_eq!(key, ImageKey::of(b"GIF89a-k"));
+    let (p, _) = drain(&mut s);
+    assert_eq!(p[0].kind, client::CONFERENCE_TEXT);
+    let m = Message::parse(&p[0].body).unwrap();
+    assert_eq!(m.int(10), Some(0xabc));
+    assert_eq!(parse(m.bytes(7).unwrap()).images[0].key, key);
+    // dwóch uczestników prosi – każdy dostaje dane raz
+    let mut req = vec![gadu::richtext::BLOCK_IMAGE_REQUEST];
+    req.extend_from_slice(&key.size.to_le_bytes());
+    req.extend_from_slice(&key.crc.to_le_bytes());
+    for (who, sent) in [(61, true), (62, true), (61, false)] {
+        let mut w = Writer::default();
+        w.bytes(1, &proto_uin(who))
+            .varint(2, 8)
+            .varint(3, 9)
+            .bytes(7, &req)
+            .fixed64(9, 78);
+        s.receive(&frame(server::TEXT, &w.0), 5);
+        let (p, _) = drain(&mut s);
+        assert_eq!(p.iter().any(|p| p.kind == client::SEND_MSG), sent);
+    }
 }

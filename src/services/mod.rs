@@ -11,6 +11,7 @@
 //! tam, gdzie biblioteka je odczytuje.
 
 pub mod account;
+pub mod contact_list;
 pub mod contacts;
 pub mod drive;
 pub mod misc;

@@ -28,8 +28,31 @@ pub const PING_WATCHDOG_MS: u64 = 40_000;
 /// Opóźnienie rozłączenia po zmianie stanu na niedostępny (pakiet zdąży wyjść).
 pub const LOGOUT_DELAY_MS: u64 = 1_000;
 
-/// Identyfikator klienta zgłaszany przez klienta GG na Androida.
+/// Identyfikator klienta zgłaszany przez klienta GG na Androida (przedrostek; za ukośnikiem –
+/// system, który serwer pokazuje w liście sesji numeru).
+pub const USER_AGENT_PREFIX: &str = "Wasky's GGProtocol";
+/// Identyfikator klienta GG na Androida.
 pub const DEFAULT_USER_AGENT: &str = "Wasky's GGProtocol/Android";
+
+/// Nazwa systemu, na którym działa program (z [`std::env::consts::OS`]).
+pub fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "android" => "Android",
+        "macos" => "macOS",
+        "ios" => "iOS",
+        "freebsd" => "FreeBSD",
+        "openbsd" => "OpenBSD",
+        "netbsd" => "NetBSD",
+        _ => "Unknown",
+    }
+}
+
+/// Identyfikator klienta z wykrytym systemem, np. `Wasky's GGProtocol/Linux`.
+pub fn detected_user_agent() -> String {
+    format!("{USER_AGENT_PREFIX}/{}", os_name())
+}
 /// Wersja (64 bity) i możliwości klienta GG 4.39.16; przy TLS do wersji dochodzi 0x200000.
 pub const DEFAULT_VERSION64: u64 = 431_234_510_420;
 pub const VERSION64_TLS: u64 = 0x0020_0000;
@@ -80,7 +103,7 @@ impl Config {
             uin,
             password: Password(password.to_owned()),
             login_token: None,
-            user_agent: DEFAULT_USER_AGENT.to_owned(),
+            user_agent: detected_user_agent(),
             version64: DEFAULT_VERSION64,
             capabilities64: DEFAULT_CAPABILITIES64,
             installation_id: None,
@@ -1224,8 +1247,29 @@ impl Session {
         self.images.register(name, data)
     }
 
+    /// Wiadomość z formatowaniem (pogrubienie, kursywa, podkreślenie, kolor – flagi
+    /// [`richtext::flag`]; pozycje w znakach tekstu) do osoby. Zwraca numer pakietu.
+    pub fn send_formatted(
+        &mut self,
+        to: u32,
+        text: &str,
+        formats: &[richtext::Format],
+    ) -> Option<u32> {
+        self.send_rich(Some(to), None, text, formats, &[])
+    }
+
+    /// Wiadomość z formatowaniem w konferencji.
+    pub fn send_conference_formatted(
+        &mut self,
+        conference: u64,
+        text: &str,
+        formats: &[richtext::Format],
+    ) -> Option<u32> {
+        self.send_rich(None, Some(conference), text, formats, &[])
+    }
+
     /// Wiadomość z obrazkiem do osoby: zapowiedź w treści (pole 7, XHTML), dane – porcjami,
-    /// gdy odbiorca o nie poprosi. Obrazek stoi za tekstem. Zwraca numer pakietu i klucz.
+    /// gdy odbiorca o nie poprosi (raz). Obrazek stoi za tekstem. Zwraca numer pakietu i klucz.
     pub fn send_image(
         &mut self,
         to: u32,
@@ -1237,16 +1281,64 @@ impl Session {
         if to == 0 {
             return None;
         }
-        let position = u16::try_from(text.chars().count()).ok()?;
         let key = self.images.register(file_name, data)?;
+        let position = u16::try_from(text.chars().count()).ok()?;
+        let refs = [richtext::ImageRef { position, key }];
+        Some((self.send_rich(Some(to), None, text, &[], &refs)?, key))
+    }
+
+    /// Wiadomość z obrazkiem w konferencji: dane dostaje każdy uczestnik, który o nie poprosi
+    /// (raz), do końca sesji.
+    pub fn send_conference_image(
+        &mut self,
+        conference: u64,
+        text: &str,
+        file_name: &str,
+        data: Vec<u8>,
+    ) -> Option<(u32, ImageKey)> {
+        self.online()?;
+        let key = self.images.register_shared(file_name, data)?;
+        let position = u16::try_from(text.chars().count()).ok()?;
+        let refs = [richtext::ImageRef { position, key }];
+        Some((
+            self.send_rich(None, Some(conference), text, &[], &refs)?,
+            key,
+        ))
+    }
+
+    fn send_rich(
+        &mut self,
+        to: Option<u32>,
+        conference: Option<u64>,
+        text: &str,
+        formats: &[richtext::Format],
+        images: &[richtext::ImageRef],
+    ) -> Option<u32> {
+        self.online()?;
+        let len = text.chars().count();
+        let fits = |p: u16| usize::from(p) <= len;
+        if !formats.iter().all(|f| fits(f.position)) || !images.iter().all(|i| fits(i.position)) {
+            return None;
+        }
+        let rich = msg::Rich {
+            text,
+            formats,
+            images,
+        };
         let seq = self.next_seq();
         let uid = self.next_uid();
-        let refs = [richtext::ImageRef { position, key }];
-        self.send(
-            client::TEXT,
-            &msg::cli_text_images(&UserId::Uin(to), seq, text, &refs, uid),
-        );
-        Some((seq, key))
+        match (to, conference) {
+            (Some(to), _) if to != 0 => self.send(
+                client::TEXT,
+                &msg::cli_text_rich(&UserId::Uin(to), seq, &rich, uid),
+            ),
+            (None, Some(c)) => self.send(
+                client::CONFERENCE_TEXT,
+                &msg::cli_conference_text_rich(c, seq, &rich, uid),
+            ),
+            _ => return None,
+        }
+        Some(seq)
     }
 
     /// Prośba o obrazek z odebranej wiadomości (oczekiwany już z treści wiadomości).

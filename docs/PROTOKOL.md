@@ -38,7 +38,7 @@ Serwer wita `0x01` (ziarno 4 B) albo `0x9c` `SrvWelcome` (1 ziarno, 2 klucz). Kl
 | 1 `zoneId` | tekst | `pl` |
 | 2 `userId` | bajty | numer: `00`, długość, cyfry |
 | 4 `hashAlgorithm` | varint | **5 – hasło jawnym tekstem** (pole 35, tylko przez TLS) |
-| 7 `userAgent` | tekst | `Wasky's GGProtocol/Android` |
+| 7 `userAgent` | tekst | `Wasky's GGProtocol/<system>` – system wykryty przy kompilacji (`Linux`, `Windows`, `Android`…; serwer pokazuje go w liście sesji numeru); klient GG: `Android` |
 | 8 `status` | fixed32 | stan z wariantem opisu i flagą `0x4000`; „bez zmiany” – `0x2400 \| stan` |
 | 9 `description` | tekst | opis (pomijany przy „bez zmiany”) |
 | 18 `loginToken` | tekst | token logowania (klient GG go nie ustawia; pole obsługiwane) |
@@ -139,9 +139,14 @@ Pola komunikatów – [`src/messages.rs`](../src/messages.rs) (każdy z opisem n
 Pole 7 wiadomości: blok 2 – atrybuty (pozycja, flagi; 0x80 obrazek: rozmiar + CRC32, 0x08 kolor RGB),
 blok 4 – prośba o obrazek, bloki 5/6 – porcje obrazka (5 z nazwą pliku w CP1250). Klient GG o obrazki nie
 prosi, tylko odbiera porcje obrazków z treści i odsyła własne na prośbę (porcje 1900 B, pierwsza krótsza
-o nazwę). Własny obrazek – `Session::send_image`: `CliText` z tekstem (pusty – spacja nierozdzielająca), XHTML
-`<img name="<crc><rozmiar>">` i blokiem 2 z zapowiedzią (bajty 0x09 0x01 jak libgadu); dane wychodzą raz, na prośbę
-odbiorcy. Biblioteka sprawdza CRC32 i limit 4 MiB, przyjmuje tylko obrazki zapowiedziane w treści.
+o nazwę). Własny obrazek – `Session::send_image` (osoba) i `send_conference_image` (konferencja): tekst (pusty – spacja
+nierozdzielająca), XHTML `<img name="<crc><rozmiar>">` i blok 2 z zapowiedzią (bajty 0x09 0x01 jak libgadu); dane
+wychodzą na prośbę – w rozmowie raz, w konferencji raz każdemu uczestnikowi (do końca sesji).
+
+Formatowanie (wysyłanie – format libgadu, klient GG na Androida go nie wysyła): `send_formatted`,
+`send_conference_formatted`; flagi 0x01 pogrubienie, 0x02 kursywa, 0x04 podkreślenie, 0x08 kolor (RGB). Atrybut
+działa od swojej pozycji (w znakach) do następnego; gdy pierwszy nie stoi na 0, biblioteka dopisuje zwykły tekst na
+0. Pole 6 dostaje odpowiadający XHTML (`<span style>`), pole 7 – blok 2. Biblioteka sprawdza CRC32 i limit 4 MiB, przyjmuje tylko obrazki zapowiedziane w treści.
 
 ## Czego nie ma (względem libgadu)
 
