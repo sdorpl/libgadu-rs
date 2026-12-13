@@ -36,7 +36,7 @@ Serwer wita `0x01` (ziarno 4 B) albo `0x9c` `SrvWelcome` (1 ziarno, 2 klucz). Kl
 | Pole | Typ | Wartość w kliencie GG |
 |-----:|-----|-----------------------|
 | 1 `zoneId` | tekst | `pl` |
-| 2 `userId` | bajty | numer: `00`, długość, cyfry |
+| 2 `userId` | bajty | numer: `00`, długość, cyfry; login tekstowy (e-mail, telefon – pole „login” klienta): `01`, długość, tekst UTF-8 – wtedy hub dostaje `fmnumber=0`, numer przychodzi w `0x9d` (`Config::with_login`). **Serwer 2026-12-13:** numer telefonu – z `+48` i bez – logowanie przyjęte, numer GG w `0x9d`; adres e-mail konta – odmowa powód 1 (jak złe hasło), inne rodzaje identyfikatora (2–4) – serwer zrywa połączenie |
 | 4 `hashAlgorithm` | varint | **5 – hasło jawnym tekstem** (pole 35, tylko przez TLS) |
 | 7 `userAgent` | tekst | `GG-Android/4.39.16 (OS;<system>;0) (HWD;<urządzenie>;<system>;0)` – ten sam co w nagłówku `User-Agent` usług HTTP; system prawdziwy (lista sesji numeru); klient GG: `(OS;Android;<API>) (HWD;<producent>;<model>;<wersja>)`. Serwer wysyła zdarzenia powiadomień i zaproszeń tylko sesjom z tym formatem (sprawdzone 2026-12-12; z dawnym `Wasky's GGProtocol/…` – żadnych) |
 | 8 `status` | fixed32 | stan z wariantem opisu i flagą `0x4000`; „bez zmiany” – `0x2400 \| stan` |
@@ -53,7 +53,7 @@ Serwer wita `0x01` (ziarno 4 B) albo `0x9c` `SrvWelcome` (1 ziarno, 2 klucz). Kl
 | 35 `password` | tekst | hasło |
 
 Odpowiedzi: `0x9d` `SrvLoginOkGeneric` (możliwości serwera, klucz szyfrowania profilu, **numer**, czas) –
-klient bierze numer z serwera i od razu wysyła `0xa2` `CliNotify` (flagi 0, kontakty: numer + grupa),
+klient bierze numer z serwera i od razu wysyła `0xa2` `CliNotify` (flagi 0, kontakty: numer + rodzaj kontaktu),
 jeśli lista nie jest pusta. Odmowa: `0x43` (powód 4 B) albo `0xb2` `SrvLoginFailedGeneric` (powód, numer,
 dane); powody: 1 hasło, 3 konto zablokowane, 5 konto usunięte, -1 problem z kontem.
 
@@ -117,6 +117,7 @@ Pola komunikatów – [`src/messages.rs`](../src/messages.rs) (każdy z opisem n
 | 0x22 | odrzucenie DCC7 | samo |
 | 0x48 | dołączenie do konferencji (id, własny numer) | `join_conference` |
 | 0x52 | wyjście z konferencji (id, własny numer) | `leave_conference` |
+| 0x0d, 0x0e | dopisanie / zdjęcie bitów rodzaju kontaktu (numer 4 B LE, rodzaj 1 B: 0x01 kontakt, 0x02 przyjaciel, 0x04 ignorowany, 0x08 zawsze, 0x40 nieustalony) | `add_notify`, `remove_notify`, `set_ignored` |
 | 0x53 | usunięcie uczestnika (id, numer pakietu, numer, długość + tekst) | `remove_from_conference` |
 | 0x59 | pisanie | `typing` |
 | 0x7d | `CliText` (adresat, flagi 0x08 – przy numerze 0 0x28, numer, tekst, `uid`) | `send_text` |
@@ -126,7 +127,7 @@ Pola komunikatów – [`src/messages.rs`](../src/messages.rs) (każdy z opisem n
 | 0x8d | `CliConferenceText` | `send_conference_text` |
 | 0x90 | zaproszenie (id, numer pakietu, liczba, numer + 0x1e) | `invite` |
 | 0x99 | `CliMessageRead` (1 osoba / 2 konferencja / 6 wszystko, `mid`, rozmówca) | `mark_read`, `mark_conference_read`, `mark_all_read` |
-| 0xa2 | `CliNotify` | `notify` (i po zalogowaniu) |
+| 0xa2 | `CliNotify` (numer + rodzaj kontaktu – bity jak przy 0x0d; z listy kontaktów: `ContactList::notify_list`) | `notify` (i po zalogowaniu) |
 | 0xa7 | `CliStatusChange` | `set_status` |
 | 0xac | `CliUserAction` (pusty) | `user_action` |
 | 0xaf | `CliPushSettings` | `push_settings` |

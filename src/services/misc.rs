@@ -16,8 +16,6 @@
 // Funkcje mają tyle parametrów, ile żądania klienta GG.
 #![allow(clippy::too_many_arguments)]
 
-use serde_json::Value;
-
 use super::{HttpRequest, Token, Urls, encode, key, query};
 
 /// Rodzaj rozmówcy w archiwum (jak `Interlocutor.type`: 1 osoba, 2 konferencja).
@@ -323,16 +321,13 @@ pub fn put_settings(
 pub const SETTING_STRANGERS: &str = "im_text_message";
 
 /// Wartość ustawienia z odpowiedzi `GET` slotu: `{"result":{"settings":[{"name","value"}]}}`
-/// (tylko najwyższy poziom, jak klient GG). `Some(true)` tylko dla `"ON"`; brak ustawienia
-/// albo zła odpowiedź – `None`.
+/// (wpisy z `items` rozwinięte jak w kliencie GG – [`super::privacy::settings`]). `Some(true)`
+/// tylko dla `"ON"`; brak ustawienia albo zła odpowiedź – `None`.
 pub fn read_setting(body: &[u8], name: &str) -> Option<bool> {
-    super::json(body)?
-        .get("result")?
-        .get("settings")?
-        .as_array()?
-        .iter()
-        .find(|s| s.get("name").and_then(Value::as_str) == Some(name))
-        .map(|s| s.get("value").and_then(Value::as_str) == Some("ON"))
+    super::privacy::settings(body)?
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, on)| on)
 }
 
 /// Zgoda na wiadomości od nieznajomych (`PUT` slotu z `im_text_message=ON`) – klient GG wysyła
@@ -598,7 +593,7 @@ mod tests {
         assert_eq!(read_setting(body, "im_read_status"), Some(true));
         assert_eq!(read_setting(body, "aol_enabled"), None);
         let nested = br#"{"result":{"settings":[{"name":"x","items":[{"name":"im_text_message","value":"ON"}]}]}}"#;
-        assert_eq!(read_setting(nested, SETTING_STRANGERS), None);
+        assert_eq!(read_setting(nested, SETTING_STRANGERS), Some(true));
         assert_eq!(read_setting(b"<html>", SETTING_STRANGERS), None);
         let r = allow_strangers(&Urls::default(), &Token::new("t").unwrap(), 5).unwrap();
         assert_eq!(r.method, "PUT");

@@ -34,6 +34,7 @@
 use serde_json::{Value, json};
 
 use super::{HttpRequest, Reply, Token, Urls, clean, contacts, number};
+use crate::messages::notify_type;
 
 const MAX_CONTACTS: usize = 10_000;
 const MAX_GROUPS: usize = 500;
@@ -456,6 +457,24 @@ impl ContactList {
         self.groups.iter().find(|g| g.gid == Some(gid))
     }
 
+    /// Osoby ignorowane (grupa [`group::IGNORED`]) – lista z ustawień prywatności klienta GG.
+    pub fn ignored(&self) -> impl Iterator<Item = &Contact> {
+        self.contacts.iter().filter(|c| c.is_ignored())
+    }
+
+    /// Lista do powiadomień o stanie ([`crate::Session::notify`]): numery GG z rodzajem
+    /// kontaktu jak w kliencie GG – kontakt, przyjaciel (`FlagFriend`), ignorowany.
+    pub fn notify_list(&self) -> Vec<(u32, u32)> {
+        self.contacts
+            .iter()
+            .filter_map(|c| {
+                let uin = c.uin().filter(|u| *u > 0)?;
+                let t = notify_type::of(true, c.is_friend(), c.is_ignored(), false);
+                Some((uin, u32::from(t)))
+            })
+            .collect()
+    }
+
     /// Odpowiedź 200 na `GET` – pełny stan serwera: zapisane wpisy, których nie ma, znikają;
     /// niezapisane (bez `cid`) zostają, chyba że serwer ma już ten numer GG albo tę
     /// konferencję. Wersja – z odpowiedzi.
@@ -798,6 +817,32 @@ pub fn add_to_group(
         .request(urls, token, uin, list.version)
 }
 
+/// Ignorowanie kontaktu: dopisanie do grupy [`group::IGNORED`] (`POST`). W sesji – także
+/// [`crate::Session::set_ignored`]. Numer spoza listy trzeba najpierw dodać ([`add_contact`]).
+pub fn ignore(
+    urls: &Urls,
+    token: &Token,
+    uin: u32,
+    list: &ContactList,
+    cid: u32,
+) -> Option<HttpRequest> {
+    add_to_group(urls, token, uin, list, cid, group::IGNORED)
+}
+
+/// Koniec ignorowania: wypisanie z grupy [`group::IGNORED`] (`DELETE`).
+pub fn unignore(
+    urls: &Urls,
+    token: &Token,
+    uin: u32,
+    list: &ContactList,
+    cid: u32,
+) -> Option<HttpRequest> {
+    let c = list.by_cid(cid)?;
+    Removal::default()
+        .from_group(c, group::IGNORED)
+        .request(urls, token, uin, list.version)
+}
+
 /// Opróżnienie grupy: wypisanie z niej wszystkich kontaktów (`DELETE`). Klient GG samych grup
 /// nie usuwa – w jego `DELETE` lista `gids` najwyższego poziomu jest zawsze pusta.
 pub fn empty_group(
@@ -1023,6 +1068,30 @@ mod tests {
         let b = body(&empty_group(&u, &t, 7, &l2, 7).unwrap());
         assert_eq!(b["contacts"][0], json!({"cid": 5, "gids": [7], "aids": []}));
         assert!(empty_group(&u, &t, 7, &l2, 2).is_none());
+    }
+
+    #[test]
+    fn ignored_contacts() {
+        let mut l = parse(&sample()).unwrap();
+        l.groups.push(Group {
+            gid: Some(group::IGNORED),
+            ..Group::new("Ignorowani", group::SPECIAL)
+        });
+        let ignored: Vec<_> = l.ignored().map(|c| c.cid).collect();
+        assert_eq!(ignored, vec![Some(8)]);
+        // numer GG ≤ 0 nie trafia do listy powiadomień; przyjaciel – bit 0x02
+        assert_eq!(l.notify_list(), vec![(1234, 0x0b)]);
+        l.contacts[0].gids.push(group::IGNORED);
+        assert_eq!(l.notify_list(), vec![(1234, 0x0f)]);
+        l.contacts[0].gids.pop();
+
+        let (u, t) = ut();
+        let b = body(&ignore(&u, &t, 7, &l, 5).unwrap());
+        assert_eq!(b["contacts"][0]["gids"], json!([2, 3, 1]));
+        assert!(ignore(&u, &t, 7, &l, 8).is_none()); // już ignorowany
+        let b = body(&unignore(&u, &t, 7, &l, 8).unwrap());
+        assert_eq!(b["contacts"][0], json!({"cid": 8, "gids": [1], "aids": []}));
+        assert!(unignore(&u, &t, 7, &l, 5).is_none());
     }
 
     #[test]

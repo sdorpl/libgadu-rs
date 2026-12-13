@@ -78,6 +78,10 @@ pub mod server {
 /// Typy pakietów klient → serwer.
 pub mod client {
     pub const PING: u32 = 0x08;
+    /// Dopisanie bitów rodzaju kontaktu w liście powiadomień: numer (4 B) i rodzaj (1 B).
+    pub const ADD_NOTIFY: u32 = 0x0d;
+    /// Zdjęcie bitów rodzaju kontaktu (treść jak [`ADD_NOTIFY`]).
+    pub const REMOVE_NOTIFY: u32 = 0x0e;
     /// Stary pakiet wiadomości – w GG 11 tylko dane obrazka (odpowiedź na prośbę).
     pub const SEND_MSG: u32 = 0x0b;
     pub const DCC7_REJECT: u32 = 0x22;

@@ -2,6 +2,7 @@
 //!
 //! ```bash
 //! GG_UIN=… GG_PASSWORD=… cargo run --features tokio --example live
+//! GG_LOGIN=adres@… GG_PASSWORD=… cargo run --features tokio --example live  # e-mail/telefon
 //! GG_ROULETTE=1 …   # także jedno losowanie rozmówcy
 //! ```
 //!
@@ -46,20 +47,27 @@ fn describe(e: &Event) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
-    let uin: u32 = std::env::var("GG_UIN")
-        .expect("GG_UIN")
-        .parse()
-        .expect("numer");
     let password = std::env::var("GG_PASSWORD").expect("GG_PASSWORD");
     let do_roulette = std::env::var("GG_ROULETTE").is_ok();
-    let mut cfg = Config::new(uin, &password);
+    let mut cfg = match std::env::var("GG_LOGIN") {
+        Ok(login) => Config::with_login(&login, &password),
+        Err(_) => Config::new(
+            std::env::var("GG_UIN")
+                .expect("GG_UIN albo GG_LOGIN")
+                .parse()
+                .expect("numer"),
+            &password,
+        ),
+    };
     drop(password);
     cfg.installation_id = Some("gadu-rs-test".into());
+    let cfg_uin = cfg.uin;
     let (client, mut events) = Client::start(cfg);
     client.with(|s, now| s.set_status(u32::from(status::AVAIL), "", false, 0, now));
 
     let mut token: Option<Token> = None;
     let mut logged_in = false;
+    let mut uin = cfg_uin;
     let mut roulette = roulette::Roulette::default();
     let mut roulette_ticket = None;
     let urls = Urls::default();
@@ -74,7 +82,10 @@ async fn main() {
             println!("ZDARZENIE {d}");
         }
         match &e {
-            Event::LoggedIn { .. } => logged_in = true,
+            Event::LoggedIn { uin: u, .. } => {
+                logged_in = true;
+                uin = *u;
+            }
             Event::LoginFailed { .. } => break,
             Event::Disconnected {
                 reconnect_in_ms: None,

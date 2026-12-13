@@ -109,7 +109,12 @@ impl std::fmt::Debug for Password {
 /// Ustawienia sesji.
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Numer GG; 0 przy logowaniu adresem e-mail albo telefonem ([`Config::with_login`]) –
+    /// sesja wpisuje tu numer z odpowiedzi serwera.
     pub uin: u32,
+    /// Login tekstowy (adres e-mail, numer telefonu) – identyfikator rodzaju
+    /// [`LOGIN_KIND_TEXT`] w `CliLogin`, póki numer GG nie jest znany.
+    pub login: Option<String>,
     pub password: Password,
     /// Token logowania (pole 18) – zamiast albo obok hasła.
     pub login_token: Option<String>,
@@ -129,7 +134,8 @@ pub struct Config {
     pub auto_reconnect: bool,
     /// Ostatni znany identyfikator wiadomości (pole 28) – serwer dośle nowsze.
     pub last_known_msg_id: u64,
-    /// Kontakty do `CliNotify` po zalogowaniu: (numer, grupa – klient GG: rodzaj kontaktu).
+    /// Kontakty do `CliNotify` po zalogowaniu: (numer, rodzaj kontaktu – bity
+    /// [`crate::messages::notify_type`]).
     pub contacts: Vec<(u32, u32)>,
 }
 
@@ -137,6 +143,7 @@ impl Config {
     pub fn new(uin: u32, password: &str) -> Self {
         Self {
             uin,
+            login: None,
             password: Password(password.to_owned()),
             login_token: None,
             user_agent: detected_user_agent(),
@@ -154,6 +161,30 @@ impl Config {
         }
     }
 }
+
+impl Config {
+    /// Logowanie adresem e-mail albo numerem telefonu – jak pole „login” klienta GG (tekst bez
+    /// odstępów na brzegach). Numer GG sesja bierze z odpowiedzi serwera na logowanie.
+    pub fn with_login(login: &str, password: &str) -> Self {
+        let mut c = Self::new(0, password);
+        c.login = Some(login.trim().to_owned()).filter(|l| !l.is_empty());
+        c
+    }
+
+    /// Identyfikator w `CliLogin`: numer GG albo login tekstowy.
+    pub fn login_id(&self) -> UserId {
+        match (&self.login, self.uin) {
+            (Some(l), 0) => UserId::Other {
+                kind: LOGIN_KIND_TEXT,
+                id: l.clone(),
+            },
+            _ => UserId::Uin(self.uin),
+        }
+    }
+}
+
+/// Rodzaj identyfikatora loginu tekstowego (e-mail, telefon) w `CliLogin`.
+pub const LOGIN_KIND_TEXT: u8 = 1;
 
 /// Co program ma zrobić.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -916,7 +947,7 @@ impl Session {
             status::login_code(self.target, &self.description, self.keep_status);
         let login = msg::CliLogin {
             zone: "pl".into(),
-            user: UserId::Uin(self.cfg.uin),
+            user: self.cfg.login_id(),
             hash_algorithm: Some(HASH_PLAIN),
             user_agent: self.cfg.user_agent.clone(),
             status: code,
@@ -943,6 +974,10 @@ impl Session {
         let ok = msg::SrvLoginOk::decode(b);
         if let Some(u) = ok.as_ref().and_then(|o| o.uin) {
             self.own_uin = u;
+            // login tekstowy: dalej (hub, ponowne logowanie) już numerem
+            if self.cfg.uin == 0 {
+                self.cfg.uin = u;
+            }
         }
         self.phase = Phase::Online;
         self.keep_status = false;
@@ -1165,6 +1200,42 @@ impl Session {
             .collect();
         self.send(client::NOTIFY, &msg::cli_notify(&list));
         Some(())
+    }
+
+    /// Dopisanie bitów rodzaju kontaktu (`ADD_NOTIFY`); nieznany numer trafia do listy
+    /// powiadomień. Lista w ustawieniach zmienia się także bez połączenia.
+    pub fn add_notify(&mut self, uin: u32, kind: u8) -> Option<()> {
+        match self.cfg.contacts.iter_mut().find(|(u, _)| *u == uin) {
+            Some((_, t)) => *t |= u32::from(kind),
+            None => self.cfg.contacts.push((uin, u32::from(kind))),
+        }
+        self.online()?;
+        self.send(client::ADD_NOTIFY, &msg::cli_notify_change(uin, kind));
+        Some(())
+    }
+
+    /// Zdjęcie bitów rodzaju kontaktu (`REMOVE_NOTIFY`); numer bez bitów wypada z listy.
+    pub fn remove_notify(&mut self, uin: u32, kind: u8) -> Option<()> {
+        for (u, t) in &mut self.cfg.contacts {
+            if *u == uin {
+                *t &= !u32::from(kind);
+            }
+        }
+        self.cfg.contacts.retain(|(_, t)| *t != 0);
+        self.online()?;
+        self.send(client::REMOVE_NOTIFY, &msg::cli_notify_change(uin, kind));
+        Some(())
+    }
+
+    /// Ignorowanie numeru w sesji (bit [`crate::messages::notify_type::IGNORED`]); na liście
+    /// kontaktów ignorowanie to grupa 1 – [`crate::services::contact_list::ignore`].
+    pub fn set_ignored(&mut self, uin: u32, ignored: bool) -> Option<()> {
+        let bit = msg::notify_type::IGNORED;
+        if ignored {
+            self.add_notify(uin, bit)
+        } else {
+            self.remove_notify(uin, bit)
+        }
     }
 
     /// Aktywność użytkownika (`CliUserAction`, pusty).

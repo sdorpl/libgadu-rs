@@ -439,3 +439,46 @@ fn user_agent_names_system() {
         "GG-Android/4.39.16 (OS;Linux;0) (HWD;Hejka IM x;Linux;0)"
     );
 }
+
+#[test]
+fn ignore_in_session() {
+    let mut s = logged_in(vec![(77, 0x0b)]);
+    drain(&mut s);
+    s.set_ignored(77, true).unwrap();
+    s.add_notify(88, msg::notify_type::IGNORED).unwrap();
+    let (p, _) = drain(&mut s);
+    assert_eq!(p[0].kind, client::ADD_NOTIFY);
+    assert_eq!(p[0].body, [77, 0, 0, 0, 0x04]);
+    assert_eq!(p[1].body, [88, 0, 0, 0, 0x04]);
+    assert_eq!(s.config().contacts, vec![(77, 0x0f), (88, 0x04)]);
+    s.set_ignored(77, false).unwrap();
+    s.remove_notify(88, msg::notify_type::IGNORED).unwrap();
+    let (p, _) = drain(&mut s);
+    assert_eq!(p[0].kind, client::REMOVE_NOTIFY);
+    assert_eq!(p[1].body, [88, 0, 0, 0, 0x04]);
+    assert_eq!(s.config().contacts, vec![(77, 0x0b)]);
+}
+
+#[test]
+fn login_with_email() {
+    let mut cfg = Config::with_login(" ala@example.com ", "tajne");
+    cfg.server = Some(("127.0.0.1".into(), 443, true));
+    let mut s = Session::new(cfg);
+    s.set_status(u32::from(status::AVAIL), "", false, 0, 0);
+    drain(&mut s);
+    s.connected();
+    let mut w = Writer::default();
+    w.varint(1, 1).varint(2, u64::from(1 ^ MAGIC_XOR ^ 7));
+    s.receive(&frame(server::WELCOME_PROTO, &w.0), 1);
+    let (p, _) = drain(&mut s);
+    let m = Message::parse(&p[0].body).unwrap();
+    let mut id = vec![1, 15];
+    id.extend_from_slice(b"ala@example.com");
+    assert_eq!(m.bytes(2), Some(&id[..]));
+    let mut w = Writer::default();
+    w.varint(1, 0).varint(3, 4321).fixed32(4, 1000);
+    s.receive(&frame(server::LOGIN_OK, &w.0), 2);
+    assert!(s.is_online());
+    assert_eq!(s.config().uin, 4321);
+    assert_eq!(s.config().login_id(), gadu::packet::UserId::Uin(4321));
+}

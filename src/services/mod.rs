@@ -17,6 +17,7 @@ pub mod drive;
 pub mod misc;
 pub mod notifications;
 pub mod premium;
+pub mod privacy;
 pub mod profile;
 pub mod roulette;
 

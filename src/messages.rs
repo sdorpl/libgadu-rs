@@ -254,6 +254,42 @@ impl CliLogin {
 }
 
 /// `CliNotify` (0xa2) – kontakty, których stany chcemy dostawać: (numer, grupa).
+/// Rodzaj kontaktu w liście powiadomień (`CliNotify`, `ADD_NOTIFY`, `REMOVE_NOTIFY`) – bity
+/// jak w kliencie GG: kontakt z listy, przyjaciel, ignorowany, zawsze ustawiony bit 0x08
+/// i bit 0x40 (znaczenie nieustalone; klient dopisuje go i zdejmuje osobnymi pakietami).
+pub mod notify_type {
+    pub const CONTACT: u8 = 0x01;
+    pub const FRIEND: u8 = 0x02;
+    pub const IGNORED: u8 = 0x04;
+    pub const BASE: u8 = 0x08;
+    pub const FLAG_40: u8 = 0x40;
+
+    /// Rodzaj kontaktu tak, jak składa go klient GG.
+    pub fn of(contact: bool, friend: bool, ignored: bool, flag_40: bool) -> u8 {
+        let mut t = BASE;
+        if contact {
+            t |= CONTACT;
+        }
+        if friend {
+            t |= FRIEND;
+        }
+        if ignored {
+            t |= IGNORED;
+        }
+        if flag_40 {
+            t |= FLAG_40;
+        }
+        t
+    }
+}
+
+/// `ADD_NOTIFY` / `REMOVE_NOTIFY`: numer (LE) i rodzaj.
+pub fn cli_notify_change(uin: u32, kind: u8) -> Vec<u8> {
+    let mut b = uin.to_le_bytes().to_vec();
+    b.push(kind);
+    b
+}
+
 pub fn cli_notify(contacts: &[(UserId, u32)]) -> Vec<u8> {
     let mut w = Writer::default();
     w.varint(1, 0);
