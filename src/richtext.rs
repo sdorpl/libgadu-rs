@@ -23,8 +23,12 @@ pub const MAX_IMAGE: u32 = 4 * 1024 * 1024;
 pub const CHUNK: usize = 1900;
 /// Klasa wiadomości w starym pakiecie z obrazkiem (klient GG: 0x28).
 pub const IMAGE_CLASS: u32 = 0x28;
-/// Najwięcej obrazków oczekiwanych naraz.
-const MAX_PENDING: usize = 64;
+/// Najwięcej własnych obrazków czekających na prośbę rozmówcy.
+const MAX_OWN: usize = 64;
+/// Najwięcej obrazków oczekiwanych naraz i ich łączny rozmiar (klient GG nie ogranicza liczby
+/// obrazków w wiadomości – prosi o każdy; tu granica pamięci na dane z sieci).
+pub const MAX_EXPECTED: usize = 256;
+pub const MAX_EXPECTED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Bloki danych.
 pub const BLOCK_ATTRIBUTES: u8 = 2;
@@ -298,8 +302,8 @@ fn old_message(to: u32, data: &[u8]) -> Vec<u8> {
     encode(client::SEND_MSG, &body)
 }
 
-/// Prośba o obrazek do nadawcy (blok 4; format z libgadu – klient GG na Androida o obrazki
-/// nie prosi, tylko na prośby odpowiada).
+/// Prośba o obrazek do nadawcy (blok 4). Klient GG na Androida prosi od razu o każdy obrazek
+/// zapowiedziany w wiadomości (do 1 MiB), bez limitu liczby; własne obrazki wysyła przez Dysk GG.
 pub fn image_request(to: u32, key: ImageKey) -> Vec<u8> {
     let mut d = vec![BLOCK_IMAGE_REQUEST];
     d.extend_from_slice(&key.size.to_le_bytes());
@@ -382,9 +386,18 @@ struct Own {
 impl Images {
     /// Obrazek z treści wiadomości – czekamy na jego dane.
     pub fn expect(&mut self, key: ImageKey) {
-        if key.size <= MAX_IMAGE && self.expected.len() < MAX_PENDING {
-            self.expected.entry(key).or_insert(None);
+        if key.size == 0 || key.size > MAX_IMAGE || self.expected.contains_key(&key) {
+            return;
         }
+        let bytes: u64 = self.expected.keys().map(|k| u64::from(k.size)).sum();
+        if self.expected.len() < MAX_EXPECTED && bytes + u64::from(key.size) <= MAX_EXPECTED_BYTES {
+            self.expected.insert(key, None);
+        }
+    }
+
+    /// Ile obrazków czekamy (zapowiedzianych, jeszcze niepełnych).
+    pub fn expected_len(&self) -> usize {
+        self.expected.len()
     }
 
     /// Porcja obrazka; pełny obrazek – zwrócony (i zapomniany).
@@ -444,7 +457,7 @@ impl Images {
             .collect();
         new.sort_by_key(|k| (k.crc, k.size));
         new.dedup();
-        if self.own.len() + new.len() > MAX_PENDING {
+        if self.own.len() + new.len() > MAX_OWN {
             return None;
         }
         for (name, data) in images {
@@ -458,7 +471,7 @@ impl Images {
             return None;
         }
         let key = ImageKey::of(&data);
-        if !self.own.contains_key(&key) && self.own.len() >= MAX_PENDING {
+        if !self.own.contains_key(&key) && self.own.len() >= MAX_OWN {
             return None;
         }
         self.own.insert(
@@ -592,6 +605,33 @@ mod tests {
     }
 
     #[test]
+    fn expected_limits() {
+        let mut im = Images::default();
+        im.expect(ImageKey { size: 0, crc: 1 });
+        im.expect(ImageKey {
+            size: MAX_IMAGE + 1,
+            crc: 1,
+        });
+        assert_eq!(im.expected_len(), 0);
+        for crc in 0..MAX_EXPECTED as u32 + 10 {
+            im.expect(ImageKey { size: 10, crc });
+        }
+        assert_eq!(im.expected_len(), MAX_EXPECTED);
+        // Łączny rozmiar: duże obrazki do MAX_EXPECTED_BYTES.
+        let mut big = Images::default();
+        for crc in 0..100 {
+            big.expect(ImageKey {
+                size: MAX_IMAGE,
+                crc,
+            });
+        }
+        assert_eq!(
+            big.expected_len() as u64,
+            MAX_EXPECTED_BYTES / u64::from(MAX_IMAGE)
+        );
+    }
+
+    #[test]
     fn shared_image_once_per_member() {
         let mut im = Images::default();
         let key = im.register_shared("k.gif", b"GIF89a".to_vec()).unwrap();
@@ -605,7 +645,7 @@ mod tests {
         let mut im = Images::default();
         assert!(im.register("a", Vec::new()).is_none());
         assert!(im.register("a", vec![0; MAX_IMAGE as usize + 1]).is_none());
-        for n in 0..MAX_PENDING as u32 {
+        for n in 0..MAX_OWN as u32 {
             assert!(im.register("a", n.to_le_bytes().to_vec()).is_some());
         }
         assert!(im.register("a", vec![9; 9]).is_none());
@@ -615,13 +655,13 @@ mod tests {
     #[test]
     fn register_many_all_or_nothing() {
         let mut im = Images::default();
-        for n in 0..MAX_PENDING as u32 - 1 {
+        for n in 0..MAX_OWN as u32 - 1 {
             assert!(im.register("a", n.to_le_bytes().to_vec()).is_some());
         }
         // Dwa nowe przy jednym wolnym miejscu – żaden nie zapisany.
         let two = vec![("x".into(), vec![1; 9]), ("y".into(), vec![2; 9])];
         assert!(im.register_many(two, false).is_none());
-        assert_eq!(im.own.len(), MAX_PENDING - 1);
+        assert_eq!(im.own.len(), MAX_OWN - 1);
         // Już znany i jeden nowy – mieszczą się.
         let ok = vec![
             ("x".into(), 0u32.to_le_bytes().to_vec()),

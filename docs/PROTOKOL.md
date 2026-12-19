@@ -138,14 +138,20 @@ Pola komunikatów – [`src/messages.rs`](../src/messages.rs) (każdy z opisem n
 ## 6. Stary format danych i obrazki
 
 Pole 7 wiadomości: blok 2 – atrybuty (pozycja, flagi; 0x80 obrazek: rozmiar + CRC32, 0x08 kolor RGB),
-blok 4 – prośba o obrazek, bloki 5/6 – porcje obrazka (5 z nazwą pliku w CP1250). Klient GG o obrazki nie
-prosi, tylko odbiera porcje obrazków z treści i odsyła własne na prośbę (porcje 1900 B, pierwsza krótsza
-o nazwę). Własny obrazek – `Session::send_image` (osoba) i `send_conference_image` (konferencja): tekst (pusty – spacja
+blok 4 – prośba o obrazek, bloki 5/6 – porcje obrazka (5 z nazwą pliku w CP1250). Klient GG na Androida
+od razu prosi o każdy obrazek zapowiedziany w odebranej wiadomości (do 1 MiB, bez limitu liczby), wiadomość
+pokazuje od razu, a obrazki dokłada, gdy przyjdą; własnych obrazków tą drogą nie wysyła (idą przez Dysk GG).
+Biblioteka czeka najwyżej na `MAX_EXPECTED` (256) obrazków naraz, razem do `MAX_EXPECTED_BYTES` (64 MiB)
+– granica pamięci na dane z sieci. Własne obrazki odsyła na prośbę porcjami po 1900 B (pierwsza krótsza
+o nazwę) **kolejką z ograniczeniem tempa**: najwyżej `IMAGE_BURST` (8) pakietów co `IMAGE_SLOT_MS` (250 ms),
+ok. 60 KB/s, kolejka do `MAX_IMAGE_QUEUE` (32 MiB). Wszystkie porcje kilku dużych obrazków naraz to tysiące
+pakietów `SEND_MSG` – serwer zrywa wtedy połączenie, a ping utknięty za nimi budzi strażnika. Zegar kolejki
+podaje `Session::next_timeout`, porcje wypuszcza `Session::tick`. Własny obrazek – `Session::send_image` (osoba) i `send_conference_image` (konferencja): tekst (pusty – spacja
 nierozdzielająca), XHTML `<img name="<crc><rozmiar>">` i blok 2 z zapowiedzią (bajty 0x09 0x01 jak libgadu); dane
 wychodzą na prośbę – w rozmowie raz, w konferencji raz każdemu uczestnikowi (do końca sesji).
 Kilka obrazków w jednej wiadomości (album) – `Session::send_images` (osoba albo konferencja): zapowiedzi
 wszystkich za tekstem, w kolejności (kilka `<img name>` i wpisów bloku 2 na tej samej pozycji); obrazki
-zapisane wszystkie albo żaden (pusty, za duży albo ponad limit 64 czekających – nic nie idzie).
+zapisane wszystkie albo żaden (pusty, za duży albo ponad limit 64 własnych czekających – nic nie idzie).
 
 Formatowanie (wysyłanie – format libgadu, klient GG na Androida go nie wysyła): `send_formatted`,
 `send_conference_formatted`; flagi 0x01 pogrubienie, 0x02 kursywa, 0x04 podkreślenie, 0x08 kolor (RGB). Atrybut

@@ -27,6 +27,15 @@ pub const RECONNECT_MAX_MS: u64 = 900_000;
 pub const PING_WATCHDOG_MS: u64 = 40_000;
 /// Opóźnienie rozłączenia po zmianie stanu na niedostępny (pakiet zdąży wyjść).
 pub const LOGOUT_DELAY_MS: u64 = 1_000;
+/// Porcje obrazków odsyłane na prośbę rozmówcy idą kolejką z ograniczeniem tempa: najwyżej
+/// [`IMAGE_BURST`] pakietów co [`IMAGE_SLOT_MS`] (ok. 60 KB/s). Wszystkie porcje kilku dużych
+/// obrazków naraz (tysiące pakietów `SEND_MSG`) serwer GG traktuje jak zalew i zrywa połączenie,
+/// a ping utknięty za nimi w gnieździe budzi strażnika.
+pub const IMAGE_BURST: usize = 8;
+pub const IMAGE_SLOT_MS: u64 = 250;
+/// Najwięcej bajtów porcji w kolejce; prośba ponad nią – pominięta (obrazek zostaje, rozmówca
+/// może poprosić ponownie).
+pub const MAX_IMAGE_QUEUE: usize = 32 * 1024 * 1024;
 
 /// Wersja klienta GG na Androida, którego zachowanie odtwarza biblioteka.
 pub const CLIENT_VERSION: &str = "4.39.16";
@@ -420,6 +429,13 @@ pub struct Session {
     disconnect_at: Option<u64>,
     reconnect_allowed: bool,
     images: Images,
+    /// Kolejka porcji obrazków (pakiety gotowe do wysłania), jej rozmiar i chwila następnej
+    /// porcji pakietów.
+    image_out: VecDeque<Vec<u8>>,
+    image_out_bytes: usize,
+    image_at: Option<u64>,
+    /// Ostatnia znana chwila (z [`Session::receive`] i [`Session::tick`]).
+    now: u64,
 }
 
 fn ms(seconds: u32) -> u64 {
@@ -449,6 +465,10 @@ impl Session {
             disconnect_at: None,
             reconnect_allowed: false,
             images: Images::default(),
+            image_out: VecDeque::new(),
+            image_out_bytes: 0,
+            image_at: None,
+            now: 0,
         }
     }
 
@@ -483,10 +503,15 @@ impl Session {
 
     /// Najbliższa chwila, w której trzeba wywołać [`Session::tick`].
     pub fn next_timeout(&self) -> Option<u64> {
-        [self.reconnect_at, self.ping_deadline, self.disconnect_at]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.reconnect_at,
+            self.ping_deadline,
+            self.disconnect_at,
+            self.image_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn send(&mut self, kind: u32, body: &[u8]) {
@@ -624,6 +649,9 @@ impl Session {
         self.ping_deadline = None;
         self.disconnect_at = None;
         self.images.clear();
+        self.image_out.clear();
+        self.image_out_bytes = 0;
+        self.image_at = None;
         self.current = if self.current as u8 == status::NOT_AVAIL_DESCR {
             u32::from(status::NOT_AVAIL_DESCR)
         } else {
@@ -643,6 +671,11 @@ impl Session {
 
     /// Zegar: ponowne łączenie, strażnik pinga, rozłączenie po wylogowaniu.
     pub fn tick(&mut self, now: u64) {
+        self.now = self.now.max(now);
+        if self.image_at.is_some_and(|t| now >= t) {
+            self.image_at = None;
+            self.pump_images(now);
+        }
         if self.reconnect_at.is_some_and(|t| now >= t) {
             self.reconnect_at = None;
             if self.phase == Phase::Offline && status::is_online(self.target as u8) {
@@ -685,6 +718,7 @@ impl Session {
 
     /// Dane z gniazda.
     pub fn receive(&mut self, data: &[u8], now: u64) {
+        self.now = self.now.max(now);
         self.decoder.push(data);
         loop {
             match self.decoder.next_packet() {
@@ -1041,10 +1075,8 @@ impl Session {
         if let (Some(from), false) = (peer, conference) {
             if let Some(key) = rich.image_request
                 && let Some(packets) = self.images.request(from, key)
+                && self.queue_image(packets)
             {
-                for p in packets {
-                    self.actions.push_back(Action::Send(p));
-                }
                 self.events.push_back(Event::ImageSent { to: from, key });
             }
             if let Some((key, name, chunk)) = rich.image_part.clone()
@@ -1481,6 +1513,40 @@ impl Session {
         self.actions
             .push_back(Action::Send(richtext::image_request(from, key)));
         Some(())
+    }
+
+    /// Porcje obrazka do kolejki (pełna – `false`, nic nie dodane); pierwsza paczka pakietów
+    /// wychodzi od razu, gdy kolejka stała.
+    fn queue_image(&mut self, packets: Vec<Vec<u8>>) -> bool {
+        let size: usize = packets.iter().map(Vec::len).sum();
+        if self.image_out_bytes + size > MAX_IMAGE_QUEUE {
+            return false;
+        }
+        self.image_out_bytes += size;
+        self.image_out.extend(packets);
+        if self.image_at.is_none() {
+            self.pump_images(self.now);
+        }
+        true
+    }
+
+    /// Następna paczka porcji obrazków (do [`IMAGE_BURST`] pakietów) i chwila kolejnej.
+    fn pump_images(&mut self, now: u64) {
+        let mut sent = false;
+        for _ in 0..IMAGE_BURST {
+            let Some(p) = self.image_out.pop_front() else {
+                break;
+            };
+            self.image_out_bytes = self.image_out_bytes.saturating_sub(p.len());
+            self.actions.push_back(Action::Send(p));
+            sent = true;
+        }
+        self.image_at = sent.then_some(now + IMAGE_SLOT_MS);
+    }
+
+    /// Pakiety porcji obrazków czekające w kolejce.
+    pub fn queued_image_packets(&self) -> usize {
+        self.image_out.len()
     }
 
     /// Dowolny pakiet (rozszerzenia programu).

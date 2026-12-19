@@ -370,6 +370,76 @@ fn send_image_then_answer_request() {
     assert!(s.send_image(0, "", "c", b"x".to_vec()).is_none());
 }
 
+/// Prośby o kilka dużych obrazków naraz – porcje kolejką, najwyżej `IMAGE_BURST` pakietów co
+/// `IMAGE_SLOT_MS`; ping przechodzi między nimi.
+#[test]
+fn image_parts_are_rate_limited() {
+    use gadu::session::{IMAGE_BURST, IMAGE_SLOT_MS};
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    let images: Vec<(String, Vec<u8>)> = (0..10u8)
+        .map(|n| {
+            let mut d = b"GIF89a".to_vec();
+            d.extend(std::iter::repeat_n(n, 200_000));
+            (format!("{n}.gif"), d)
+        })
+        .collect();
+    let (_, keys) = s.send_images(Some(55), None, "", images.clone()).unwrap();
+    drain(&mut s);
+    let parts_per_image = 200_006usize.div_ceil(gadu::richtext::CHUNK) + 1;
+    let mut now = 10;
+    for key in &keys {
+        let mut req = vec![gadu::richtext::BLOCK_IMAGE_REQUEST];
+        req.extend_from_slice(&key.size.to_le_bytes());
+        req.extend_from_slice(&key.crc.to_le_bytes());
+        let mut w = Writer::default();
+        w.bytes(1, &proto_uin(55))
+            .varint(2, 8)
+            .varint(3, 9)
+            .bytes(7, &req)
+            .fixed64(9, 77);
+        s.receive(&frame(server::TEXT, &w.0), now);
+    }
+    let (p, _) = drain(&mut s);
+    assert_eq!(
+        p.iter().filter(|p| p.kind == client::SEND_MSG).count(),
+        IMAGE_BURST
+    );
+    assert!(s.queued_image_packets() > 1000);
+    assert_eq!(s.next_timeout(), Some(now + IMAGE_SLOT_MS));
+    // Zegar: każda chwila – kolejna paczka, nigdy więcej niż IMAGE_BURST; ping nie czeka.
+    let mut total = IMAGE_BURST;
+    let mut pinged = false;
+    while s.queued_image_packets() > 0 {
+        now = s.next_timeout().unwrap();
+        s.tick(now);
+        if !pinged {
+            s.ping(now);
+            pinged = true;
+        }
+        let (p, _) = drain(&mut s);
+        let parts = p.iter().filter(|p| p.kind == client::SEND_MSG).count();
+        assert!(parts <= IMAGE_BURST, "{parts}");
+        if pinged && total == IMAGE_BURST {
+            assert!(p.iter().any(|p| p.kind == client::PING));
+        }
+        total += parts;
+    }
+    assert!(total >= 10 * (parts_per_image - 1), "{total}");
+    // Kolejka pusta – zegar porcji wygasa.
+    s.receive(&frame(server::PONG, &[]), now);
+    now = s.next_timeout().unwrap_or(now);
+    s.tick(now);
+    assert_eq!(s.next_timeout(), None);
+    assert!(
+        events(&mut s)
+            .iter()
+            .filter(|e| matches!(e, Event::ImageSent { to: 55, .. }))
+            .count()
+            == 10
+    );
+}
+
 #[test]
 fn formatted_and_conference_image() {
     use gadu::richtext::{Format, ImageKey, flag, parse};
@@ -409,14 +479,20 @@ fn formatted_and_conference_image() {
     let mut req = vec![gadu::richtext::BLOCK_IMAGE_REQUEST];
     req.extend_from_slice(&key.size.to_le_bytes());
     req.extend_from_slice(&key.crc.to_le_bytes());
-    for (who, sent) in [(61, true), (62, true), (61, false)] {
+    for (n, (who, sent)) in [(61, true), (62, true), (61, false)]
+        .into_iter()
+        .enumerate()
+    {
+        // Porcje idą kolejką – każda prośba w nowej chwili zegara porcji.
+        let now = 5 + n as u64 * gadu::session::IMAGE_SLOT_MS;
+        s.tick(now);
         let mut w = Writer::default();
         w.bytes(1, &proto_uin(who))
             .varint(2, 8)
             .varint(3, 9)
             .bytes(7, &req)
             .fixed64(9, 78);
-        s.receive(&frame(server::TEXT, &w.0), 5);
+        s.receive(&frame(server::TEXT, &w.0), now);
         let (p, _) = drain(&mut s);
         assert_eq!(p.iter().any(|p| p.kind == client::SEND_MSG), sent);
     }
@@ -513,8 +589,10 @@ fn send_images_album_one_message() {
     );
     let rich = parse(m.bytes(7).unwrap());
     assert_eq!(rich.images.iter().map(|i| i.key).collect::<Vec<_>>(), keys);
-    // Odbiorca prosi o każdy obrazek – dane obu idą.
-    for key in &keys {
+    // Odbiorca prosi o każdy obrazek – dane obu idą (kolejką: każda prośba w nowej chwili).
+    for (n, key) in keys.iter().enumerate() {
+        let now = 3 + n as u64 * gadu::session::IMAGE_SLOT_MS;
+        s.tick(now);
         let mut req = vec![BLOCK_IMAGE_REQUEST];
         req.extend_from_slice(&key.size.to_le_bytes());
         req.extend_from_slice(&key.crc.to_le_bytes());
@@ -524,7 +602,7 @@ fn send_images_album_one_message() {
             .varint(3, 9)
             .bytes(7, &req)
             .fixed64(9, 79);
-        s.receive(&frame(server::TEXT, &w.0), 3);
+        s.receive(&frame(server::TEXT, &w.0), now);
         let (p, _) = drain(&mut s);
         assert!(p.iter().any(|p| p.kind == client::SEND_MSG));
     }
