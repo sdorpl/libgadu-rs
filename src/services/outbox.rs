@@ -174,8 +174,10 @@ impl Outbox {
     }
 
     /// Kilka plików (album) – odnośniki w kolejności dodania. Jeden zły plik albo brak miejsca
-    /// w kolejce – `None` i nic nie dodane.
-    pub fn push_batch(&mut self, target: Target, files: Vec<File>) -> Option<Vec<u64>> {
+    /// w kolejce – `None` i nic nie dodane. Obrazki (`image/*` z treścią JPEG, PNG, WebP)
+    /// tracą metadane EXIF/XMP poza orientacją ([`crate::media::strip_metadata`]) – jak u
+    /// klienta GG.
+    pub fn push_batch(&mut self, target: Target, mut files: Vec<File>) -> Option<Vec<u64>> {
         if files.is_empty()
             || matches!(target, Target::User(0) | Target::Conference(0))
             || self.items.len() + files.len() > MAX_QUEUED
@@ -187,6 +189,11 @@ impl Outbox {
             self.queued_bytes() + files.iter().map(|f| f.data.len() as u64).sum::<u64>();
         if bytes > MAX_QUEUED_BYTES {
             return None;
+        }
+        for f in &mut files {
+            if f.content_type.starts_with("image/") && !f.data.is_empty() {
+                f.data = crate::media::strip_metadata(std::mem::take(&mut f.data));
+            }
         }
         let batch = self.next_id;
         let mut ids = Vec::with_capacity(files.len());
@@ -601,6 +608,34 @@ mod tests {
             ..file("big")
         };
         assert!(o.push(Target::User(1), big).is_none());
+    }
+
+    #[test]
+    fn photo_metadata_removed_before_upload() {
+        let mut o = outbox();
+        // JPEG z EXIF (Make w IFD0) – do Dysku idzie bez niego.
+        let mut tiff = b"II*\0\x08\0\0\0\x01\0\x0f\x01\x02\0\x07\0\0\0\x1a\0\0\0\0\0\0\0".to_vec();
+        tiff.extend_from_slice(b"Aparat\0");
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+        jpeg.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&app1);
+        jpeg.extend_from_slice(b"\xff\xda\0\x08\x01\x01\0\0\x3f\0pix\xff\xd9");
+        let photo = File {
+            data: jpeg,
+            ..file("a.jpg")
+        };
+        o.push(Target::User(1), photo).unwrap();
+        let s = drain(&mut o, 0);
+        let Step::Request { request, .. } = &s[0] else {
+            panic!()
+        };
+        let crate::services::Body::Bytes { data, .. } = &request.body else {
+            panic!()
+        };
+        assert!(!data.windows(6).any(|w| w == b"Aparat"));
+        assert!(data.ends_with(b"pix\xff\xd9"));
     }
 
     #[test]

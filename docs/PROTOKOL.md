@@ -165,7 +165,10 @@ w kliencie ma dwa stałe wątki – najwyżej dwa pliki w drodze. `Outbox` (bez 
 kroki `poll` (`Request` → odpowiedź do `on_reply`/`on_error`, `Link` → `send_text`/`send_conference_text`,
 `Failed`), `MAX_PARALLEL` 2, odnośniki paczki (albumu) w kolejności dodania, chwilowe błędy (5xx bez 507, 429,
 sieć) ponawiane do `MAX_ATTEMPTS` (3) co `RETRY_MS` × próba (budzik `next_timeout`), 507 – brak miejsca, kolejka
-do `MAX_QUEUED` (64) plików i `MAX_QUEUED_BYTES` (128 MiB). Stary format (wyżej) zostaje do odbioru i dla
+do `MAX_QUEUED` (64) plików i `MAX_QUEUED_BYTES` (128 MiB). Obrazki (`image/*`: JPEG, PNG, WebP) przed wysłaniem
+tracą metadane – `media::strip_metadata`: klient GG kasuje z EXIF położenie, aparat, program, autora, numery
+seryjne, opisy, daty i miniaturę; biblioteka zostawia w EXIF tylko `Orientation` i usuwa też XMP, APP13 (IPTC),
+komentarze JPEG, teksty i `tIME` PNG oraz `XMP ` WebP (piksele bez zmian). Stary format (wyżej) zostaje do odbioru i dla
 klientów, które nie mogą użyć Dysku – 20 zdjęć tą drogą (2026-12-19, prawdziwy serwer) skończyło się zerwaniem
 połączenia mimo ograniczenia tempa, a klient GG na Androida nie pokazał ich jako zdjęć.
 

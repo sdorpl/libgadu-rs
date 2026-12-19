@@ -102,7 +102,8 @@ losowanie rozmówcy i usługi do odczytu – szczegóły w `docs/`.
   `gg-roulette` (ten sam autor; tu na LGPL);
 - reszta – kod własny według zachowania klienta GG.
 
-Zależności: `flate2`, `serde_json`; z funkcją `tokio` – `tokio`, `tokio-rustls` (backend ring),
+Zależności: `flate2`, `serde_json`, `img-parts` (MIT/Apache-2.0) i `kamadak-exif` (BSD-2-Clause) – usuwanie
+metadanych zdjęć (`media`); z funkcją `tokio` – `tokio`, `tokio-rustls` (backend ring),
 `webpki-roots`, `reqwest` (bez domyślnych funkcji, rustls bez własnego dostawcy, `stream`),
 `tokio-util`, `futures-util` (MIT/Apache-2.0).
 

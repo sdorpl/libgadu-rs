@@ -7,12 +7,14 @@
 //!   potwierdzenia, ponawianie, ping);
 //! - [`messages`] – komunikaty protobuf; [`packet`] – ramki i numery pakietów;
 //! - [`richtext`] – stary format danych wiadomości i obrazki;
+//! - [`media`] – obrazki przed wysłaniem (usunięcie metadanych EXIF/XMP, zostaje orientacja);
 //! - [`services`] – usługi HTTP sieci GG (token `IMToken`): losowanie rozmówcy, GG Premium,
 //!   Dysk GG, konto, profil, awatary, lista kontaktów, archiwum, zgłoszenia…;
 //! - `net` (funkcja `tokio`) – gotowa warstwa sieciowa (TLS – rustls).
 
 pub mod cp1250;
 pub mod hub;
+pub mod media;
 pub mod messages;
 #[cfg(feature = "tokio")]
 pub mod net;
