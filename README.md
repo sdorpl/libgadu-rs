@@ -9,7 +9,8 @@ client 4.39.16 one to one (own code), with additions known from libgadu. License
 - **Sans-I/O core** – `Session`: the program feeds in bytes, time and responses and gets back actions
   (hub lookup, connect, send) and events. Also builds for `wasm32-unknown-unknown`.
 - **tokio layer** (feature `tokio`): `net::Client` (TLS via rustls, `webpki-roots` certificates) and
-  `net::https` for the HTTP services.
+  `net::Http` / `net::https` for the HTTP services (keep-alive pool, idle timeouts, streaming
+  upload from a file and download to a file).
 - **Protocol**: hub, login, statuses and descriptions, contact notifications, messages (also rich text
   and images), conferences, acknowledgements, reconnecting with back-off, ping watchdog.
 - **HTTP services with the session token**: random chat partner (the full flow), GG Premium status,
@@ -58,7 +59,8 @@ klienta GG na Androida 4.39.16 (kod własny), z uzupełnieniami znanymi z libgad
 - **Rdzeń bez wejścia/wyjścia** – `Session`: program podaje bajty, czas i odpowiedzi, dostaje akcje
   (hub, połączenie, wysłanie) i zdarzenia. Buduje się także do `wasm32-unknown-unknown`.
 - **Warstwa tokio** (funkcja `tokio`): `net::Client` (TLS – rustls, certyfikaty `webpki-roots`),
-  `net::https` dla usług HTTP.
+  `net::Http` i `net::https` dla usług HTTP (pula połączeń keep-alive, limit braku postępu,
+  wysyłanie treści z pliku i pobieranie do pliku – `send_file`, `download_file`).
 - **Usługi HTTP z tokenem sesji**: losowanie rozmówcy (cały przebieg), stan GG Premium, Dysk GG
   (udostępnianie plików, załączniki, pobieranie), konto i nowe logowanie, edycja profilu, awatar, lista
   kontaktów, archiwum, powiadomienia, zgłaszanie nadużyć, galeria, podglądy… – adresy z konfiguracji
@@ -101,7 +103,8 @@ losowanie rozmówcy i usługi do odczytu – szczegóły w `docs/`.
 - reszta – kod własny według zachowania klienta GG.
 
 Zależności: `flate2`, `serde_json`; z funkcją `tokio` – `tokio`, `tokio-rustls` (backend ring),
-`webpki-roots`.
+`webpki-roots`, `reqwest` (bez domyślnych funkcji, rustls bez własnego dostawcy, `stream`),
+`tokio-util`, `futures-util` (MIT/Apache-2.0).
 
 ### Próba na prawdziwym serwerze
 

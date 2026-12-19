@@ -4,6 +4,11 @@
 [`services`](../src/services/mod.rs) buduje `HttpRequest`, program wysyła je przez HTTPS (z funkcją
 `tokio` – `net::https`). Token z sesji (`Event::AccessToken`) idzie w nagłówku
 `Authorization: IMToken <token>` **tylko przez HTTPS**; `net::http` odmawia wysłania go zwykłym HTTP.
+Klient `net::Http` (reqwest/hyper na rustls) trzyma połączenia keep-alive (do 4 bezczynnych na host, 60 s),
+limit braku postępu to 30 s na porcję (`HTTP_TIMEOUT`), całe żądanie – 60 s + rozmiar przy 16 KiB/s
+(`total_timeout`, najwyżej 2 h); `User-Agent: gadu-rs` tylko w żądaniu bez własnego (Dysk GG dostaje
+`User-Agent` klienta GG od wywołującego). Duże pliki: `Http::send_file` (treść z pliku) i
+`Http::download_file` (do pliku `.part` → `fsync` → zmiana nazwy, do 100 MiB).
 Dłuższe przebiegi mają śledzenie bez wejścia/wyjścia: `roulette::Roulette`, `drive::Share`.
 
 ## Adresy i konfiguracja

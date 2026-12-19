@@ -10,14 +10,19 @@ publish = false
 [dependencies]
 flate2 = "1"
 serde_json = "1"
-tokio = { version = "1", optional = true, features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+tokio = { version = "1", optional = true, features = ["net", "io-util", "time", "sync", "rt", "macros", "fs"] }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["tls12", "ring"] }
 webpki-roots = { version = "1", optional = true }
+# Klient HTTP usług (pula połączeń keep-alive, strumieniowe wysyłanie i pobieranie) – rustls
+# z tą samą konfiguracją co połączenie z serwerem GG; bez HTTP/2, proxy i dekompresji.
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls-manual-roots-no-provider", "stream"] }
+tokio-util = { version = "0.7", optional = true, default-features = false, features = ["io"] }
+futures-util = { version = "0.3", optional = true, default-features = false }
 
 [features]
 default = []
 # Warstwa sieciowa: hub, połączenie TLS z serwerem GG, klient HTTPS usług (tokio + rustls).
-tokio = ["dep:tokio", "dep:tokio-rustls", "dep:webpki-roots"]
+tokio = ["dep:tokio", "dep:tokio-rustls", "dep:webpki-roots", "dep:reqwest", "dep:tokio-util", "dep:futures-util"]
 
 [dev-dependencies]
-tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros", "fs"] }
