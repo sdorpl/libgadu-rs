@@ -422,6 +422,37 @@ impl Images {
         self.register_as(name, data, true)
     }
 
+    /// Kilka własnych obrazków jednej wiadomości – wszystkie albo żaden (pusty, za duży albo
+    /// ponad limit czekających – `None`, nic nie zapisane). Klucze w kolejności obrazków.
+    pub fn register_many(
+        &mut self,
+        images: Vec<(String, Vec<u8>)>,
+        shared: bool,
+    ) -> Option<Vec<ImageKey>> {
+        if images.is_empty()
+            || images
+                .iter()
+                .any(|(_, d)| d.is_empty() || d.len() > MAX_IMAGE as usize)
+        {
+            return None;
+        }
+        let keys: Vec<ImageKey> = images.iter().map(|(_, d)| ImageKey::of(d)).collect();
+        let mut new: Vec<ImageKey> = keys
+            .iter()
+            .copied()
+            .filter(|k| !self.own.contains_key(k))
+            .collect();
+        new.sort_by_key(|k| (k.crc, k.size));
+        new.dedup();
+        if self.own.len() + new.len() > MAX_PENDING {
+            return None;
+        }
+        for (name, data) in images {
+            self.register_as(&name, data, shared)?;
+        }
+        Some(keys)
+    }
+
     fn register_as(&mut self, name: &str, data: Vec<u8>, shared: bool) -> Option<ImageKey> {
         if data.is_empty() || data.len() > MAX_IMAGE as usize {
             return None;
@@ -579,6 +610,25 @@ mod tests {
         }
         assert!(im.register("a", vec![9; 9]).is_none());
         assert!(im.register("a", 0u32.to_le_bytes().to_vec()).is_some());
+    }
+
+    #[test]
+    fn register_many_all_or_nothing() {
+        let mut im = Images::default();
+        for n in 0..MAX_PENDING as u32 - 1 {
+            assert!(im.register("a", n.to_le_bytes().to_vec()).is_some());
+        }
+        // Dwa nowe przy jednym wolnym miejscu – żaden nie zapisany.
+        let two = vec![("x".into(), vec![1; 9]), ("y".into(), vec![2; 9])];
+        assert!(im.register_many(two, false).is_none());
+        assert_eq!(im.own.len(), MAX_PENDING - 1);
+        // Już znany i jeden nowy – mieszczą się.
+        let ok = vec![
+            ("x".into(), 0u32.to_le_bytes().to_vec()),
+            ("y".into(), vec![2; 9]),
+        ];
+        assert_eq!(im.register_many(ok, true).map(|k| k.len()), Some(2));
+        assert!(im.register_many(Vec::new(), false).is_none());
     }
 
     #[test]

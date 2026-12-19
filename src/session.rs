@@ -1413,6 +1413,32 @@ impl Session {
         ))
     }
 
+    /// Wiadomość z kilkoma obrazkami (album) do osoby albo do konferencji (`conference`):
+    /// zapowiedzi wszystkich za tekstem, w kolejności; dane każdego – na prośbę odbiorcy, jak
+    /// w [`Session::send_image`] i [`Session::send_conference_image`]. Obrazek pusty, za duży
+    /// albo ponad limit czekających – `None` i nic nie idzie. Zwraca numer pakietu i klucze.
+    pub fn send_images(
+        &mut self,
+        to: Option<u32>,
+        conference: Option<u64>,
+        text: &str,
+        images: Vec<(String, Vec<u8>)>,
+    ) -> Option<(u32, Vec<ImageKey>)> {
+        self.online()?;
+        let shared = match (to, conference) {
+            (Some(to), None) if to != 0 => false,
+            (None, Some(_)) => true,
+            _ => return None,
+        };
+        let position = u16::try_from(text.chars().count()).ok()?;
+        let keys = self.images.register_many(images, shared)?;
+        let refs: Vec<richtext::ImageRef> = keys
+            .iter()
+            .map(|&key| richtext::ImageRef { position, key })
+            .collect();
+        Some((self.send_rich(to, conference, text, &[], &refs)?, keys))
+    }
+
     fn send_rich(
         &mut self,
         to: Option<u32>,

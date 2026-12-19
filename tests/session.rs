@@ -482,3 +482,81 @@ fn login_with_email() {
     assert_eq!(s.config().uin, 4321);
     assert_eq!(s.config().login_id(), gadu::packet::UserId::Uin(4321));
 }
+
+#[test]
+fn send_images_album_one_message() {
+    use gadu::richtext::{BLOCK_IMAGE_REQUEST, ImageKey, parse};
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    let a = b"GIF89a-album-a".to_vec();
+    let b = b"GIF89a-album-b".to_vec();
+    let (_, keys) = s
+        .send_images(
+            Some(55),
+            None,
+            "",
+            vec![("a.gif".into(), a.clone()), ("b.gif".into(), b.clone())],
+        )
+        .unwrap();
+    assert_eq!(keys, vec![ImageKey::of(&a), ImageKey::of(&b)]);
+    let (p, _) = drain(&mut s);
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].kind, client::TEXT);
+    let m = Message::parse(&p[0].body).unwrap();
+    assert_eq!(
+        m.string(6),
+        Some(format!(
+            "<img name=\"{}\"><img name=\"{}\">",
+            keys[0].name(),
+            keys[1].name()
+        ))
+    );
+    let rich = parse(m.bytes(7).unwrap());
+    assert_eq!(rich.images.iter().map(|i| i.key).collect::<Vec<_>>(), keys);
+    // Odbiorca prosi o każdy obrazek – dane obu idą.
+    for key in &keys {
+        let mut req = vec![BLOCK_IMAGE_REQUEST];
+        req.extend_from_slice(&key.size.to_le_bytes());
+        req.extend_from_slice(&key.crc.to_le_bytes());
+        let mut w = Writer::default();
+        w.bytes(1, &proto_uin(55))
+            .varint(2, 8)
+            .varint(3, 9)
+            .bytes(7, &req)
+            .fixed64(9, 79);
+        s.receive(&frame(server::TEXT, &w.0), 3);
+        let (p, _) = drain(&mut s);
+        assert!(p.iter().any(|p| p.kind == client::SEND_MSG));
+    }
+    // Konferencja – jeden pakiet z oboma zapowiedziami.
+    let (_, ck) = s
+        .send_images(
+            None,
+            Some(0xabc),
+            "x",
+            vec![("a.gif".into(), a.clone()), ("b.gif".into(), b.clone())],
+        )
+        .unwrap();
+    let (p, _) = drain(&mut s);
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].kind, client::CONFERENCE_TEXT);
+    let m = Message::parse(&p[0].body).unwrap();
+    assert_eq!(parse(m.bytes(7).unwrap()).images.len(), 2);
+    assert_eq!(ck.len(), 2);
+    // Jeden zły obrazek – nic nie idzie; bez odbiorcy – odmowa.
+    let big = vec![0; gadu::richtext::MAX_IMAGE as usize + 1];
+    assert!(
+        s.send_images(
+            Some(55),
+            None,
+            "",
+            vec![("a".into(), a.clone()), ("c".into(), big)]
+        )
+        .is_none()
+    );
+    assert!(
+        s.send_images(None, None, "", vec![("a".into(), a)])
+            .is_none()
+    );
+    assert!(drain(&mut s).0.is_empty());
+}

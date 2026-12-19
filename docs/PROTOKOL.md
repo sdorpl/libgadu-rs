@@ -143,6 +143,9 @@ prosi, tylko odbiera porcje obrazków z treści i odsyła własne na prośbę (p
 o nazwę). Własny obrazek – `Session::send_image` (osoba) i `send_conference_image` (konferencja): tekst (pusty – spacja
 nierozdzielająca), XHTML `<img name="<crc><rozmiar>">` i blok 2 z zapowiedzią (bajty 0x09 0x01 jak libgadu); dane
 wychodzą na prośbę – w rozmowie raz, w konferencji raz każdemu uczestnikowi (do końca sesji).
+Kilka obrazków w jednej wiadomości (album) – `Session::send_images` (osoba albo konferencja): zapowiedzi
+wszystkich za tekstem, w kolejności (kilka `<img name>` i wpisów bloku 2 na tej samej pozycji); obrazki
+zapisane wszystkie albo żaden (pusty, za duży albo ponad limit 64 czekających – nic nie idzie).
 
 Formatowanie (wysyłanie – format libgadu, klient GG na Androida go nie wysyła): `send_formatted`,
 `send_conference_formatted`; flagi 0x01 pogrubienie, 0x02 kursywa, 0x04 podkreślenie, 0x08 kolor (RGB). Atrybut
