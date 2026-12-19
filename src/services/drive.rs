@@ -196,13 +196,75 @@ pub fn parse_attachment(content: &str) -> Vec<AttachmentItem> {
         .collect()
 }
 
-/// Pobranie pliku z odnośnika bezpośredniego (publiczny – bez tokenu; tylko HTTPS).
+/// Pobranie pliku z odnośnika bezpośredniego (publiczny – bez tokenu; tylko HTTPS). Odnośnik
+/// publiczny Dysku GG (`www.gg.pl/dysk/…`, `p.gg.pl/p/c|d/…`) idzie do `p.gg.pl/p/d/…`
+/// z ciasteczkiem strony pliku ([`PublicFile`]).
 pub fn download_request(link: &str) -> Option<HttpRequest> {
+    if let Some(f) = PublicFile::parse(link) {
+        return Some(f.download_request());
+    }
     link.starts_with("https://").then(|| {
         let mut r = HttpRequest::new("GET", link.to_owned());
         r.headers.clear();
         r
     })
+}
+
+/// Plik z publicznego odnośnika Dysku GG. Klient GG wysyła zdjęcie i nagranie jako tekst
+/// `https://www.gg.pl/dysk/<id>/<nazwa>`; plik pobiera się z `https://p.gg.pl/p/d/<id>/<nazwa>`,
+/// ale serwer wydaje go tylko po odwiedzeniu strony pliku (`/p/c/<id>/…` ustawia ciasteczko
+/// `<id>=1`; bez niego 403 „publink managed page not visited”) – to samo ciasteczko podane
+/// wprost wystarcza (sprawdzone na prawdziwym serwerze).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicFile {
+    pub id: String,
+    pub name: String,
+}
+
+impl PublicFile {
+    /// `https://www.gg.pl/dysk/<id>/<nazwa>` albo `https://p.gg.pl/p/{c,d}/<id>/<nazwa>`
+    /// (bez `?…`/`#…`). Identyfikator: litery, cyfry, `-`, `_` (do 64); nazwa: drukowalne
+    /// ASCII bez `/`, `\`, `"`, `<`, `>`, nie od kropki (do 128). Inny – `None`.
+    pub fn parse(link: &str) -> Option<Self> {
+        let rest = link
+            .strip_prefix("https://www.gg.pl/dysk/")
+            .or_else(|| link.strip_prefix("https://p.gg.pl/p/d/"))
+            .or_else(|| link.strip_prefix("https://p.gg.pl/p/c/"))?;
+        let rest = rest.split(['?', '#']).next().unwrap_or("");
+        let (id, name) = rest.split_once('/')?;
+        let id_ok = !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        let name_ok = !name.is_empty()
+            && name.len() <= 128
+            && !name.starts_with('.')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !b"/\\\"<>".contains(&b));
+        (id_ok && name_ok).then(|| Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Adres pobrania.
+    pub fn download_url(&self) -> String {
+        format!("https://p.gg.pl/p/d/{}/{}", self.id, self.name)
+    }
+
+    /// Ciasteczko strony pliku (`<id>=1`).
+    pub fn cookie(&self) -> String {
+        format!("{}=1", self.id)
+    }
+
+    /// Żądanie pobrania z ciasteczkiem (bez tokenu).
+    pub fn download_request(&self) -> HttpRequest {
+        let mut r = HttpRequest::new("GET", self.download_url());
+        r.headers.clear();
+        r.header("Cookie", self.cookie())
+    }
 }
 
 /// Krok udostępniania pliku.
@@ -323,6 +385,26 @@ mod tests {
         assert!(items[0].voice_message);
         assert_eq!(items[1].kind, AttachmentKind::Unknown);
         assert!(download_request("http://x").is_none());
+        // Odnośnik publiczny – p.gg.pl z ciasteczkiem strony pliku.
+        let r = download_request("https://www.gg.pl/dysk/P8Fc00n-z_/1000013187.jpg?x").unwrap();
+        assert_eq!(r.url, "https://p.gg.pl/p/d/P8Fc00n-z_/1000013187.jpg");
+        assert_eq!(
+            r.headers,
+            vec![("Cookie".to_owned(), "P8Fc00n-z_=1".to_owned())]
+        );
+        let f = PublicFile::parse("https://p.gg.pl/p/c/abc/a%20b.m4a").unwrap();
+        assert_eq!((f.id.as_str(), f.name.as_str()), ("abc", "a%20b.m4a"));
+        for bad in [
+            "https://www.gg.pl/dysk/abc",
+            "https://www.gg.pl/dysk/a.b/x.jpg",
+            "https://www.gg.pl/dysk/a/../x.jpg",
+            "https://www.gg.pl/dysk/a/.x",
+            "https://www.gg.pl/dysk/a/x\"y",
+            "http://www.gg.pl/dysk/a/x.jpg",
+            "https://evil.example/dysk/a/x.jpg",
+        ] {
+            assert!(PublicFile::parse(bad).is_none(), "{bad}");
+        }
         assert!(download_request("https://d/x").unwrap().headers.is_empty());
 
         let u = Urls::default();
