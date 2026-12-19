@@ -62,7 +62,9 @@ klienta GG na Androida 4.39.16 (kod własny), z uzupełnieniami znanymi z libgad
   `net::Http` i `net::https` dla usług HTTP (pula połączeń keep-alive, limit braku postępu,
   wysyłanie treści z pliku i pobieranie do pliku – `send_file`, `download_file`).
 - **Usługi HTTP z tokenem sesji**: losowanie rozmówcy (cały przebieg), stan GG Premium, Dysk GG
-  (udostępnianie plików, załączniki, pobieranie), konto i nowe logowanie, edycja profilu, awatar, lista
+  (kolejka wysyłki `services::outbox` jak w kliencie GG – zdjęcia bez metadanych EXIF przez
+  `media::strip_metadata`, ten sam plik bez ponownej wysyłki; załączniki, pobieranie z odnośników
+  publicznych), konto i nowe logowanie, edycja profilu, awatar, lista
   kontaktów, archiwum, powiadomienia, zgłaszanie nadużyć, galeria, podglądy… – adresy z konfiguracji
   klienta GG.
 
