@@ -15,7 +15,10 @@
 //! Ponad klienta GG: pliki jednej paczki ([`Outbox::push_batch`], np. album zdjęć) oddają
 //! odnośniki w kolejności dodania (gotowy plik czeka na wcześniejsze z paczki); chwilowy błąd
 //! Dysku (HTTP 5xx bez 507, 429, błąd połączenia) – do [`MAX_ATTEMPTS`] prób z rosnącą przerwą;
-//! limity kolejki ([`MAX_QUEUED`], [`MAX_QUEUED_BYTES`]).
+//! limity kolejki ([`MAX_QUEUED`], [`MAX_QUEUED_BYTES`]); ten sam plik (skrót SHA-1 treści,
+//! rozmiar, nazwa) wysłany ponownie – zapamiętany odnośnik bez żądań (do [`MAX_CACHED`]
+//! ostatnich, na czas życia kolejki); identyfikator wysyłki `X-Gged-Upload-Id` losowy jak
+//! w kliencie GG (z ziarna wywołującego – [`Outbox::seeded`]).
 //!
 //! Użycie: [`Outbox::push`] / [`Outbox::push_batch`], potem w pętli [`Outbox::poll`] – każde
 //! [`Step::Request`] wysłać i odpowiedź oddać do [`Outbox::on_reply`] (albo błąd sieci do
@@ -39,6 +42,8 @@ pub const MAX_ATTEMPTS: u8 = 3;
 pub const RETRY_MS: u64 = 2_000;
 /// Najdłuższa nazwa pliku (znaki).
 pub const MAX_NAME: usize = 128;
+/// Najwięcej zapamiętanych odnośników wysłanych plików (najstarsze wypadają).
+pub const MAX_CACHED: usize = 256;
 
 /// Odbiorca odnośnika.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +124,28 @@ struct Item {
     file: File,
     stage: Stage,
     attempts: u8,
+    /// Klucz pamięci odnośników (plik z treścią w kolejce).
+    key: Option<CacheKey>,
+}
+
+/// Ten sam plik: skrót SHA-1 treści, rozmiar, nazwa, głosówka.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheKey {
+    digest: [u8; 20],
+    size: u64,
+    name: String,
+    voice: bool,
+}
+
+impl CacheKey {
+    fn of(f: &File) -> Option<Self> {
+        (!f.data.is_empty()).then(|| Self {
+            digest: crate::sha1::sha1(&f.data),
+            size: f.data.len() as u64,
+            name: f.name.clone(),
+            voice: f.voice,
+        })
+    }
 }
 
 impl Item {
@@ -139,18 +166,30 @@ pub struct Outbox {
     items: VecDeque<Item>,
     steps: VecDeque<Step>,
     next_id: u64,
-    next_upload: u32,
+    /// Stan generatora identyfikatorów wysyłki (splitmix64).
+    rng: u64,
+    cache: VecDeque<(CacheKey, String)>,
 }
 
 impl Outbox {
+    /// Kolejka z ziarnem 0 – identyfikatory wysyłki wyglądają losowo, ale powtarzają się
+    /// między kolejkami; lepiej [`Outbox::seeded`].
     pub fn new(urls: Urls, token: Token) -> Self {
+        Self::seeded(urls, token, 0)
+    }
+
+    /// Kolejka z ziarnem identyfikatorów `X-Gged-Upload-Id` (klient GG je losuje) – np.
+    /// z `getrandom` albo zegara; biblioteka nie sięga po losowość systemu (działa też
+    /// w WASM bez niej).
+    pub fn seeded(urls: Urls, token: Token, seed: u64) -> Self {
         Self {
             urls,
             token,
             items: VecDeque::new(),
             steps: VecDeque::new(),
             next_id: 1,
-            next_upload: 1,
+            rng: seed,
+            cache: VecDeque::new(),
         }
     }
 
@@ -197,19 +236,33 @@ impl Outbox {
         }
         let batch = self.next_id;
         let mut ids = Vec::with_capacity(files.len());
-        for file in files {
+        for mut file in files {
             let id = self.next_id;
             self.next_id += 1;
             ids.push(id);
+            let key = CacheKey::of(&file);
+            // Już wysłany – gotowy odnośnik bez żądań.
+            let stage = match key
+                .as_ref()
+                .and_then(|k| self.cache.iter().find(|(c, _)| c == k))
+            {
+                Some((_, link)) => {
+                    file.data = Vec::new();
+                    Stage::Done { link: link.clone() }
+                }
+                None => Stage::Queued,
+            };
             self.items.push_back(Item {
                 id,
                 batch,
                 target,
                 file,
-                stage: Stage::Queued,
+                stage,
                 attempts: 0,
+                key,
             });
         }
+        self.release();
         Some(ids)
     }
 
@@ -271,7 +324,16 @@ impl Outbox {
                 Err(false) => item.stage = Stage::Failed(Error::Http(reply.status)),
             },
             Stage::Linking { path } => match read_publink(reply) {
-                Some(link) => item.stage = Stage::Done { link },
+                Some(link) => {
+                    if let Some(key) = item.key.clone() {
+                        self.cache.retain(|(k, _)| *k != key);
+                        if self.cache.len() >= MAX_CACHED {
+                            self.cache.pop_front();
+                        }
+                        self.cache.push_back((key, link.clone()));
+                    }
+                    item.stage = Stage::Done { link };
+                }
                 None if transient => {
                     Self::retry(item, Some(path), now, Error::Http(reply.status));
                 }
@@ -326,9 +388,22 @@ impl Outbox {
         }
     }
 
+    /// Następny identyfikator wysyłki (splitmix64, dodatni `u32`).
+    fn upload_id(&mut self) -> u32 {
+        loop {
+            self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            let id = ((z ^ (z >> 31)) as u32) & 0x7fff_ffff;
+            if id != 0 {
+                return id;
+            }
+        }
+    }
+
     fn upload_request(&mut self, idx: usize) -> Option<HttpRequest> {
-        let upload_id = self.next_upload;
-        self.next_upload = self.next_upload.wrapping_add(1).max(1);
+        let upload_id = self.upload_id();
         let f = &self.items[idx].file;
         upload(
             &self.urls,
@@ -636,6 +711,76 @@ mod tests {
         };
         assert!(!data.windows(6).any(|w| w == b"Aparat"));
         assert!(data.ends_with(b"pix\xff\xd9"));
+    }
+
+    fn upload_id_of(s: &Step) -> u32 {
+        let Step::Request { request, .. } = s else {
+            panic!()
+        };
+        request
+            .headers
+            .iter()
+            .find(|(n, _)| n == "X-Gged-Upload-Id")
+            .unwrap()
+            .1
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn upload_ids_random_from_seed() {
+        let ids = |seed| {
+            let mut o = Outbox::seeded(Urls::default(), Token::new("t").unwrap(), seed);
+            o.push_batch(Target::User(1), vec![file("a"), file("b")])
+                .unwrap();
+            drain(&mut o, 0)
+                .iter()
+                .map(upload_id_of)
+                .collect::<Vec<_>>()
+        };
+        let a = ids(1);
+        assert_eq!(a.len(), 2);
+        assert_ne!(a[0], a[1]);
+        assert!(a.iter().all(|&i| i > 2 && i <= 0x7fff_ffff));
+        assert_eq!(a, ids(1));
+        assert_ne!(a, ids(2));
+    }
+
+    #[test]
+    fn same_file_again_reuses_link() {
+        let mut o = outbox();
+        let a = o.push(Target::User(1), file("a.jpg")).unwrap();
+        drain(&mut o, 0);
+        o.on_reply(a, &uploaded("OUTBOX/a.jpg"), 0);
+        o.on_reply(a, &linked("https://gg.pl/a"), 0);
+        drain(&mut o, 0);
+        // Ta sama treść i nazwa – odnośnik od razu, bez żądań (także w środku albumu).
+        let ids = o
+            .push_batch(Target::Conference(3), vec![file("b.jpg"), file("a.jpg")])
+            .unwrap();
+        let s = drain(&mut o, 0);
+        assert_eq!(request_ids(&s), vec![ids[0]]);
+        assert!(results(s).is_empty());
+        o.on_reply(ids[0], &uploaded("OUTBOX/b.jpg"), 0);
+        o.on_reply(ids[0], &linked("https://gg.pl/b"), 0);
+        let s = results(drain(&mut o, 0));
+        assert!(
+            matches!(&s[1], Step::Link { id, link, target: Target::Conference(3), .. }
+            if *id == ids[1] && link == "https://gg.pl/a")
+        );
+        // Inna treść pod tą samą nazwą – wysyłana.
+        let other = File {
+            data: vec![1, 2, 3],
+            ..file("a.jpg")
+        };
+        let c = o.push(Target::User(1), other).unwrap();
+        assert_eq!(request_ids(&drain(&mut o, 0)), vec![c]);
+        // Pusta treść (podstawiana przez wywołującego) – bez pamięci.
+        let empty = File {
+            data: Vec::new(),
+            ..file("a.jpg")
+        };
+        assert!(CacheKey::of(&empty).is_none());
     }
 
     #[test]

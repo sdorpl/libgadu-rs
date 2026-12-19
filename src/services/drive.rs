@@ -3,7 +3,7 @@
 //!
 //! 1. `PUT /me/sfpfile/OUTBOX/<nazwa>` z treścią pliku i nagłówkami `X-Gged-Metadata`
 //!    (JSON zakodowany w adresie: `{"node_type":"file"}`, dla głosówek z
-//!    `"is_voice_message":true`), `X-Gged-Local-Revision: 0`, `X-Gged-Upload-Id` (liczba);
+//!    `"is_voice_message":true`), `X-Gged-Local-Revision: 0`, `X-Gged-Upload-Id` (liczba losowa);
 //!    odpowiedź 200/201 z nagłówkiem `X-Gged-Target-Path`, 507 – brak miejsca;
 //! 2. `PUT /me/publink` z `X-Gged-Source-Uri` = zakodowane `/me/file/<ścieżka>` → nagłówek
 //!    `X-Gged-Publink-Managed-Link` (publiczny odnośnik);
