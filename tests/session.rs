@@ -384,7 +384,12 @@ fn image_parts_are_rate_limited() {
             (format!("{n}.gif"), d)
         })
         .collect();
-    let (_, keys) = s.send_images(Some(55), None, "", images.clone()).unwrap();
+    // Więcej niż MAX_SEND_IMAGES w jednej wiadomości – nic; po 4 w wiadomości.
+    assert!(s.send_images(Some(55), None, "", images.clone()).is_none());
+    let mut keys = Vec::new();
+    for part in images.chunks(gadu::richtext::MAX_SEND_IMAGES) {
+        keys.extend(s.send_images(Some(55), None, "", part.to_vec()).unwrap().1);
+    }
     drain(&mut s);
     let parts_per_image = 200_006usize.div_ceil(gadu::richtext::CHUNK) + 1;
     let mut now = 10;

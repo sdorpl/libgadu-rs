@@ -1453,7 +1453,14 @@ impl Session {
     /// Wiadomość z kilkoma obrazkami (album) do osoby albo do konferencji (`conference`):
     /// zapowiedzi wszystkich za tekstem, w kolejności; dane każdego – na prośbę odbiorcy, jak
     /// w [`Session::send_image`] i [`Session::send_conference_image`]. Obrazek pusty, za duży
-    /// albo ponad limit czekających – `None` i nic nie idzie. Zwraca numer pakietu i klucze.
+    /// albo więcej niż [`richtext::MAX_SEND_IMAGES`] obrazków – `None` i nic nie idzie. Zwraca
+    /// numer pakietu i klucze.
+    ///
+    /// **Uwaga:** klient GG nie wysyła własnych obrazków starym formatem – każdy obrazek to
+    /// setki pakietów porcji, a kilkadziesiąt zdjęć serwer GG bierze za zalew i zrywa
+    /// połączenie (mimo ograniczenia tempa). Nowe wysyłki – przez Dysk GG
+    /// ([`crate::services::outbox::Outbox`]); ta funkcja zostaje dla odbiorców bez podglądu
+    /// odnośników.
     pub fn send_images(
         &mut self,
         to: Option<u32>,
@@ -1467,6 +1474,9 @@ impl Session {
             (None, Some(_)) => true,
             _ => return None,
         };
+        if images.len() > richtext::MAX_SEND_IMAGES {
+            return None;
+        }
         let position = u16::try_from(text.chars().count()).ok()?;
         let keys = self.images.register_many(images, shared, self.now)?;
         let refs: Vec<richtext::ImageRef> = keys

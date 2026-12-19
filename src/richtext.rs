@@ -26,6 +26,10 @@ pub const IMAGE_CLASS: u32 = 0x28;
 /// Najwięcej własnych obrazków czekających na prośbę rozmówcy; nowy ponad limit wypiera
 /// najstarszy.
 pub const MAX_OWN: usize = 64;
+/// Najwięcej obrazków w jednej nowej wiadomości starym formatem
+/// ([`crate::Session::send_images`]). Stary format służy do odbioru i odpowiadania na prośby;
+/// nowe wysyłki – przez Dysk GG ([`crate::services::outbox`]).
+pub const MAX_SEND_IMAGES: usize = 4;
 /// Tyle (ms czasu sesji) własny obrazek czeka na prośbę rozmówcy – potem jest zapominany.
 pub const OWN_TTL_MS: u64 = 15 * 60_000;
 /// Tyle (ms) czekamy na dane zapowiedzianego obrazka (od zapowiedzi albo ostatniej porcji).

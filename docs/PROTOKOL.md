@@ -155,7 +155,10 @@ Obrazek do osoby jest zapominany dopiero, gdy jego porcje zmieszczą się w kole
 nie zmienia, `Images::sent` po udanym dodaniu) – przy pełnej kolejce rozmówca może poprosić ponownie.
 Kilka obrazków w jednej wiadomości (album) – `Session::send_images` (osoba albo konferencja): zapowiedzi
 wszystkich za tekstem, w kolejności (kilka `<img name>` i wpisów bloku 2 na tej samej pozycji); obrazki
-zapisane wszystkie albo żaden (pusty albo za duży – nic nie idzie).
+zapisane wszystkie albo żaden (pusty albo za duży – nic nie idzie); najwyżej `MAX_SEND_IMAGES` (4) obrazki
+w wiadomości, więcej – `None`. **Stary format jest do odbioru i odpowiadania na prośby** – nowe wysyłki idą przez
+Dysk GG (niżej); `send_image`/`send_images` zostają dla odbiorców, którzy nie pokażą odnośnika jako zdjęcia, i
+każdą wiadomością dokładają setki pakietów porcji (wysyłający powinien je rozkładać w czasie).
 
 **Wysyłanie własnych obrazków jak klient GG – `services::outbox::Outbox`.** Klient GG na Androida każdy
 własny plik, także zdjęcie, wysyła przez Dysk GG: `PUT /me/sfpfile/OUTBOX/<nazwa>`, `PUT /me/publink`, potem
