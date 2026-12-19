@@ -153,6 +153,18 @@ Kilka obrazków w jednej wiadomości (album) – `Session::send_images` (osoba a
 wszystkich za tekstem, w kolejności (kilka `<img name>` i wpisów bloku 2 na tej samej pozycji); obrazki
 zapisane wszystkie albo żaden (pusty, za duży albo ponad limit 64 własnych czekających – nic nie idzie).
 
+**Wysyłanie własnych obrazków jak klient GG – `services::outbox::Outbox`.** Klient GG na Androida każdy
+własny plik, także zdjęcie, wysyła przez Dysk GG: `PUT /me/sfpfile/OUTBOX/<nazwa>`, `PUT /me/publink`, potem
+odnośnik `X-Gged-Publink-Managed-Link` **zwykłą wiadomością tekstową**, osobną dla każdego pliku (serwer dokleja
+podgląd – załącznik `image` w polu 12 u odbiorcy; `CliText` nie ma pola załączników). Wykonawca żądań Dysku
+w kliencie ma dwa stałe wątki – najwyżej dwa pliki w drodze. `Outbox` (bez wejścia-wyjścia): `push`/`push_batch`,
+kroki `poll` (`Request` → odpowiedź do `on_reply`/`on_error`, `Link` → `send_text`/`send_conference_text`,
+`Failed`), `MAX_PARALLEL` 2, odnośniki paczki (albumu) w kolejności dodania, chwilowe błędy (5xx bez 507, 429,
+sieć) ponawiane do `MAX_ATTEMPTS` (3) co `RETRY_MS` × próba (budzik `next_timeout`), 507 – brak miejsca, kolejka
+do `MAX_QUEUED` (64) plików i `MAX_QUEUED_BYTES` (128 MiB). Stary format (wyżej) zostaje do odbioru i dla
+klientów, które nie mogą użyć Dysku – 20 zdjęć tą drogą (2026-12-19, prawdziwy serwer) skończyło się zerwaniem
+połączenia mimo ograniczenia tempa, a klient GG na Androida nie pokazał ich jako zdjęć.
+
 Formatowanie (wysyłanie – format libgadu, klient GG na Androida go nie wysyła): `send_formatted`,
 `send_conference_formatted`; flagi 0x01 pogrubienie, 0x02 kursywa, 0x04 podkreślenie, 0x08 kolor (RGB). Atrybut
 działa od swojej pozycji (w znakach) do następnego; gdy pierwszy nie stoi na 0, biblioteka dopisuje zwykły tekst na

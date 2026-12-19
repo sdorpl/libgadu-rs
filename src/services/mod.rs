@@ -16,6 +16,7 @@ pub mod contacts;
 pub mod drive;
 pub mod misc;
 pub mod notifications;
+pub mod outbox;
 pub mod premium;
 pub mod privacy;
 pub mod profile;

@@ -9,6 +9,9 @@
 //!    `X-Gged-Publink-Managed-Link` (publiczny odnośnik);
 //! 3. odnośnik idzie zwykłą wiadomością tekstową (serwer dokleja podgląd – załącznik).
 //!
+//! Tak samo idą zdjęcia. Kilka plików naraz (limit równoległości, kolejność, ponowienia) –
+//! [`super::outbox::Outbox`]; jeden plik krok po kroku – [`Share`].
+//!
 //! Dysk GG sprawdza nagłówek `User-Agent` (inny niż klienta GG – HTTP 400 „invalid user
 //! agent”); klient GG wysyła `GG-Android/<wersja> (OS;Android;<SDK>) (HWD;<producent>;<model>;
 //! <wersja systemu>)` – sprawdzone na prawdziwym serwerze 2026-12-12 z tym formatem i innym
