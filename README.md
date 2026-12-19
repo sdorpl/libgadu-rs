@@ -23,6 +23,9 @@ servers. Login, session, the random chat and read-only services were checked on 
 (2026-12-11). Protocol and service descriptions (in Polish): [`docs/PROTOKOL.md`](docs/PROTOKOL.md),
 [`docs/USLUGI.md`](docs/USLUGI.md).
 
+Planned: a C API (`capi`) and a drop-in replacement for libgadu (`libgadu.so.3` with a compatible
+`libgadu.h`, speaking GG 11) – see [`docs/PLAN.md`](docs/PLAN.md).
+
 ```bash
 cargo test --features tokio
 cargo build --target wasm32-unknown-unknown   # core without tokio
@@ -97,6 +100,9 @@ cargo build --target wasm32-unknown-unknown   # rdzeń bez tokio
 
 Testy nie łączą się z serwerami GG. Na prawdziwym serwerze sprawdzono (2026-12-11) logowanie, sesję,
 losowanie rozmówcy i usługi do odczytu – szczegóły w `docs/`.
+
+Plan rozwoju – interfejs C (`capi`) i podmiana libgadu na libgadu-rs (`libgadu.so.3` ze zgodnym
+`libgadu.h`, protokół GG 11): [`docs/PLAN.md`](docs/PLAN.md).
 
 ### Pochodzenie kodu
 
