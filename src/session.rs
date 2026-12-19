@@ -672,6 +672,7 @@ impl Session {
     /// Zegar: ponowne łączenie, strażnik pinga, rozłączenie po wylogowaniu.
     pub fn tick(&mut self, now: u64) {
         self.now = self.now.max(now);
+        self.images.prune(self.now);
         if self.image_at.is_some_and(|t| now >= t) {
             self.image_at = None;
             self.pump_images(now);
@@ -1069,18 +1070,21 @@ impl Session {
             .unwrap_or_default();
         let peer = t.user.as_ref().and_then(UserId::uin);
         for i in &rich.images {
-            self.images.expect(i.key);
+            self.images.expect(i.key, self.now);
         }
         // Obrazki (prośba albo porcja) – tylko w rozmowie z osobą.
         if let (Some(from), false) = (peer, conference) {
+            // Obrazek zapominany dopiero po udanym dodaniu porcji do kolejki – przy pełnej
+            // rozmówca może poprosić ponownie.
             if let Some(key) = rich.image_request
-                && let Some(packets) = self.images.request(from, key)
+                && let Some(packets) = self.images.request(from, key, self.now)
                 && self.queue_image(packets)
             {
+                self.images.sent(from, key);
                 self.events.push_back(Event::ImageSent { to: from, key });
             }
             if let Some((key, name, chunk)) = rich.image_part.clone()
-                && let Some(image) = self.images.part(key, name, &chunk)
+                && let Some(image) = self.images.part(key, name, &chunk, self.now)
             {
                 self.events.push_back(Event::ImageReceived { from, image });
             }
@@ -1380,10 +1384,11 @@ impl Session {
         Some(())
     }
 
-    /// Własny obrazek – wysyłany, gdy rozmówca o niego poprosi. Pusty, większy niż
-    /// [`richtext::MAX_IMAGE`] albo ponad limit czekających – `None`.
+    /// Własny obrazek – wysyłany, gdy rozmówca o niego poprosi (czeka do
+    /// [`richtext::OWN_TTL_MS`]; ponad [`richtext::MAX_OWN`] najstarszy jest zapominany). Pusty
+    /// albo większy niż [`richtext::MAX_IMAGE`] – `None`.
     pub fn register_image(&mut self, name: &str, data: Vec<u8>) -> Option<ImageKey> {
-        self.images.register(name, data)
+        self.images.register(name, data, self.now)
     }
 
     /// Wiadomość z formatowaniem (pogrubienie, kursywa, podkreślenie, kolor – flagi
@@ -1420,14 +1425,14 @@ impl Session {
         if to == 0 {
             return None;
         }
-        let key = self.images.register(file_name, data)?;
+        let key = self.images.register(file_name, data, self.now)?;
         let position = u16::try_from(text.chars().count()).ok()?;
         let refs = [richtext::ImageRef { position, key }];
         Some((self.send_rich(Some(to), None, text, &[], &refs)?, key))
     }
 
     /// Wiadomość z obrazkiem w konferencji: dane dostaje każdy uczestnik, który o nie poprosi
-    /// (raz), do końca sesji.
+    /// (raz), przez [`richtext::OWN_TTL_MS`].
     pub fn send_conference_image(
         &mut self,
         conference: u64,
@@ -1436,7 +1441,7 @@ impl Session {
         data: Vec<u8>,
     ) -> Option<(u32, ImageKey)> {
         self.online()?;
-        let key = self.images.register_shared(file_name, data)?;
+        let key = self.images.register_shared(file_name, data, self.now)?;
         let position = u16::try_from(text.chars().count()).ok()?;
         let refs = [richtext::ImageRef { position, key }];
         Some((
@@ -1463,7 +1468,7 @@ impl Session {
             _ => return None,
         };
         let position = u16::try_from(text.chars().count()).ok()?;
-        let keys = self.images.register_many(images, shared)?;
+        let keys = self.images.register_many(images, shared, self.now)?;
         let refs: Vec<richtext::ImageRef> = keys
             .iter()
             .map(|&key| richtext::ImageRef { position, key })
@@ -1509,7 +1514,7 @@ impl Session {
     /// Prośba o obrazek z odebranej wiadomości (oczekiwany już z treści wiadomości).
     pub fn request_image(&mut self, from: u32, key: ImageKey) -> Option<()> {
         self.online()?;
-        self.images.expect(key);
+        self.images.expect(key, self.now);
         self.actions
             .push_back(Action::Send(richtext::image_request(from, key)));
         Some(())

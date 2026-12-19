@@ -23,8 +23,13 @@ pub const MAX_IMAGE: u32 = 4 * 1024 * 1024;
 pub const CHUNK: usize = 1900;
 /// Klasa wiadomości w starym pakiecie z obrazkiem (klient GG: 0x28).
 pub const IMAGE_CLASS: u32 = 0x28;
-/// Najwięcej własnych obrazków czekających na prośbę rozmówcy.
-const MAX_OWN: usize = 64;
+/// Najwięcej własnych obrazków czekających na prośbę rozmówcy; nowy ponad limit wypiera
+/// najstarszy.
+pub const MAX_OWN: usize = 64;
+/// Tyle (ms czasu sesji) własny obrazek czeka na prośbę rozmówcy – potem jest zapominany.
+pub const OWN_TTL_MS: u64 = 15 * 60_000;
+/// Tyle (ms) czekamy na dane zapowiedzianego obrazka (od zapowiedzi albo ostatniej porcji).
+pub const EXPECTED_TTL_MS: u64 = 10 * 60_000;
 /// Najwięcej obrazków oczekiwanych naraz i ich łączny rozmiar (klient GG nie ogranicza liczby
 /// obrazków w wiadomości – prosi o każdy; tu granica pamięci na dane z sieci).
 pub const MAX_EXPECTED: usize = 256;
@@ -369,30 +374,59 @@ pub struct Image {
 /// na prośbę.
 #[derive(Debug, Default)]
 pub struct Images {
-    expected: HashMap<ImageKey, Option<Incoming>>,
+    expected: HashMap<ImageKey, Expected>,
     own: HashMap<ImageKey, Own>,
 }
 
+/// Oczekiwany obrazek: od kiedy (zapowiedź albo ostatnia porcja) i dane w trakcie odbioru.
+#[derive(Debug)]
+struct Expected {
+    at: u64,
+    incoming: Option<Incoming>,
+}
+
 /// Własny obrazek: nazwa, dane, czy z konferencji (wtedy odpowiadamy każdemu uczestnikowi
-/// raz i trzymamy go do końca sesji) i komu już wysłany.
+/// raz), komu już wysłany i od kiedy czeka ([`OWN_TTL_MS`]).
 #[derive(Debug)]
 struct Own {
     name: String,
     data: Vec<u8>,
     shared: bool,
     sent_to: Vec<u32>,
+    at: u64,
 }
 
 impl Images {
-    /// Obrazek z treści wiadomości – czekamy na jego dane.
-    pub fn expect(&mut self, key: ImageKey) {
-        if key.size == 0 || key.size > MAX_IMAGE || self.expected.contains_key(&key) {
+    /// Obrazek z treści wiadomości – czekamy na jego dane (do [`EXPECTED_TTL_MS`]); `now` –
+    /// czas sesji w ms.
+    pub fn expect(&mut self, key: ImageKey, now: u64) {
+        if key.size == 0 || key.size > MAX_IMAGE {
             return;
         }
+        if let Some(e) = self.expected.get_mut(&key) {
+            e.at = e.at.max(now);
+            return;
+        }
+        self.prune(now);
         let bytes: u64 = self.expected.keys().map(|k| u64::from(k.size)).sum();
         if self.expected.len() < MAX_EXPECTED && bytes + u64::from(key.size) <= MAX_EXPECTED_BYTES {
-            self.expected.insert(key, None);
+            self.expected.insert(
+                key,
+                Expected {
+                    at: now,
+                    incoming: None,
+                },
+            );
         }
+    }
+
+    /// Zapomina przeterminowane: oczekiwane bez porcji od [`EXPECTED_TTL_MS`] i własne
+    /// czekające na prośbę dłużej niż [`OWN_TTL_MS`].
+    pub fn prune(&mut self, now: u64) {
+        self.expected
+            .retain(|_, e| now.saturating_sub(e.at) < EXPECTED_TTL_MS);
+        self.own
+            .retain(|_, o| now.saturating_sub(o.at) < OWN_TTL_MS);
     }
 
     /// Ile obrazków czekamy (zapowiedzianych, jeszcze niepełnych).
@@ -401,21 +435,32 @@ impl Images {
     }
 
     /// Porcja obrazka; pełny obrazek – zwrócony (i zapomniany).
-    pub fn part(&mut self, key: ImageKey, name: Option<String>, chunk: &[u8]) -> Option<Image> {
+    pub fn part(
+        &mut self,
+        key: ImageKey,
+        name: Option<String>,
+        chunk: &[u8],
+        now: u64,
+    ) -> Option<Image> {
         let slot = self.expected.get_mut(&key)?;
+        if now.saturating_sub(slot.at) >= EXPECTED_TTL_MS {
+            self.expected.remove(&key);
+            return None;
+        }
         if let Some(name) = name {
-            *slot = Some(Incoming {
+            slot.incoming = Some(Incoming {
                 name,
                 data: Vec::with_capacity(key.size as usize),
             });
         }
-        let inc = slot.as_mut()?;
+        slot.at = now.max(slot.at);
+        let inc = slot.incoming.as_mut()?;
         let room = (key.size as usize).saturating_sub(inc.data.len());
         inc.data.extend_from_slice(&chunk[..chunk.len().min(room)]);
         if inc.data.len() < key.size as usize {
             return None;
         }
-        let inc = self.expected.remove(&key)??;
+        let inc = self.expected.remove(&key)?.incoming?;
         // Suma się nie zgadza – obrazek odrzucony.
         (ImageKey::of(&inc.data) == key).then_some(Image {
             key,
@@ -424,25 +469,28 @@ impl Images {
         })
     }
 
-    /// Własny obrazek do wysłania na prośbę rozmówcy. Pusty, większy niż [`MAX_IMAGE`]
-    /// albo ponad 64 czekających – `None`.
-    pub fn register(&mut self, name: &str, data: Vec<u8>) -> Option<ImageKey> {
-        self.register_as(name, data, false)
+    /// Własny obrazek do wysłania na prośbę rozmówcy (czeka do [`OWN_TTL_MS`]; ponad
+    /// [`MAX_OWN`] czekających najstarszy jest zapominany). Pusty albo większy niż
+    /// [`MAX_IMAGE`] – `None`.
+    pub fn register(&mut self, name: &str, data: Vec<u8>, now: u64) -> Option<ImageKey> {
+        self.register_as(name, data, false, now)
     }
 
     /// Obrazek wysłany do konferencji – każdy uczestnik może poprosić raz.
-    pub fn register_shared(&mut self, name: &str, data: Vec<u8>) -> Option<ImageKey> {
-        self.register_as(name, data, true)
+    pub fn register_shared(&mut self, name: &str, data: Vec<u8>, now: u64) -> Option<ImageKey> {
+        self.register_as(name, data, true, now)
     }
 
     /// Kilka własnych obrazków jednej wiadomości – wszystkie albo żaden (pusty, za duży albo
-    /// ponad limit czekających – `None`, nic nie zapisane). Klucze w kolejności obrazków.
+    /// więcej niż [`MAX_OWN`] – `None`, nic nie zapisane). Klucze w kolejności obrazków.
     pub fn register_many(
         &mut self,
         images: Vec<(String, Vec<u8>)>,
         shared: bool,
+        now: u64,
     ) -> Option<Vec<ImageKey>> {
         if images.is_empty()
+            || images.len() > MAX_OWN
             || images
                 .iter()
                 .any(|(_, d)| d.is_empty() || d.len() > MAX_IMAGE as usize)
@@ -450,29 +498,29 @@ impl Images {
             return None;
         }
         let keys: Vec<ImageKey> = images.iter().map(|(_, d)| ImageKey::of(d)).collect();
-        let mut new: Vec<ImageKey> = keys
-            .iter()
-            .copied()
-            .filter(|k| !self.own.contains_key(k))
-            .collect();
-        new.sort_by_key(|k| (k.crc, k.size));
-        new.dedup();
-        if self.own.len() + new.len() > MAX_OWN {
-            return None;
-        }
         for (name, data) in images {
-            self.register_as(&name, data, shared)?;
+            self.register_as(&name, data, shared, now)?;
         }
         Some(keys)
     }
 
-    fn register_as(&mut self, name: &str, data: Vec<u8>, shared: bool) -> Option<ImageKey> {
+    fn register_as(
+        &mut self,
+        name: &str,
+        data: Vec<u8>,
+        shared: bool,
+        now: u64,
+    ) -> Option<ImageKey> {
         if data.is_empty() || data.len() > MAX_IMAGE as usize {
             return None;
         }
         let key = ImageKey::of(&data);
+        self.prune(now);
         if !self.own.contains_key(&key) && self.own.len() >= MAX_OWN {
-            return None;
+            // Najstarszy (najdawniej zapisany) ustępuje nowemu.
+            if let Some(old) = self.own.iter().min_by_key(|(_, o)| o.at).map(|(k, _)| *k) {
+                self.own.remove(&old);
+            }
         }
         self.own.insert(
             key,
@@ -481,23 +529,38 @@ impl Images {
                 data,
                 shared,
                 sent_to: Vec::new(),
+                at: now,
             },
         );
         Some(key)
     }
 
-    /// Prośba rozmówcy: pakiety z obrazkiem (klient GG usuwa obrazek po wysłaniu).
-    pub fn request(&mut self, from: u32, key: ImageKey) -> Option<Vec<Vec<u8>>> {
-        let own = self.own.get_mut(&key)?;
-        if !own.shared {
-            let own = self.own.remove(&key)?;
-            return Some(image_reply(from, &own.name, &own.data));
-        }
-        if own.sent_to.contains(&from) || own.sent_to.len() >= 1000 {
+    /// Prośba rozmówcy: pakiety z obrazkiem (nic się nie zmienia – po udanym dodaniu porcji do
+    /// kolejki wywołać [`Images::sent`]). Nieznany, przeterminowany albo już wysłany temu
+    /// uczestnikowi konferencji – `None`.
+    pub fn request(&self, from: u32, key: ImageKey, now: u64) -> Option<Vec<Vec<u8>>> {
+        let own = self.own.get(&key)?;
+        if now.saturating_sub(own.at) >= OWN_TTL_MS
+            || (own.shared && (own.sent_to.contains(&from) || own.sent_to.len() >= 1000))
+        {
             return None;
         }
-        own.sent_to.push(from);
         Some(image_reply(from, &own.name, &own.data))
+    }
+
+    /// Obrazek wysłany do `from`: zwykły jest zapominany (jak w kliencie GG), z konferencji –
+    /// zapamiętany odbiorca (każdy uczestnik dostaje go raz).
+    pub fn sent(&mut self, from: u32, key: ImageKey) {
+        let Some(own) = self.own.get_mut(&key) else {
+            return;
+        };
+        if own.shared {
+            if !own.sent_to.contains(&from) {
+                own.sent_to.push(from);
+            }
+        } else {
+            self.own.remove(&key);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -543,7 +606,7 @@ mod tests {
         assert_eq!(packets.len(), 3);
         let mut imgs = Images::default();
         let key = ImageKey::of(&data);
-        imgs.expect(key);
+        imgs.expect(key, 0);
         let mut got = None;
         for p in packets {
             let mut d = Decoder::default();
@@ -553,12 +616,12 @@ mod tests {
             assert_eq!(le32(&pkt.body, 8), Some(IMAGE_CLASS));
             let r = parse(&pkt.body[13..]);
             let (k, name, chunk) = r.image_part.unwrap();
-            got = imgs.part(k, name, &chunk).or(got);
+            got = imgs.part(k, name, &chunk, 0).or(got);
         }
         let img = got.unwrap();
         assert_eq!((img.name.as_str(), img.data), ("żółw.png", data));
         // obrazek, o który nie proszono – pominięty
-        assert!(imgs.part(key, Some("x".into()), &[1]).is_none());
+        assert!(imgs.part(key, Some("x".into()), &[1], 0).is_none());
     }
 
     #[test]
@@ -607,23 +670,29 @@ mod tests {
     #[test]
     fn expected_limits() {
         let mut im = Images::default();
-        im.expect(ImageKey { size: 0, crc: 1 });
-        im.expect(ImageKey {
-            size: MAX_IMAGE + 1,
-            crc: 1,
-        });
+        im.expect(ImageKey { size: 0, crc: 1 }, 0);
+        im.expect(
+            ImageKey {
+                size: MAX_IMAGE + 1,
+                crc: 1,
+            },
+            0,
+        );
         assert_eq!(im.expected_len(), 0);
         for crc in 0..MAX_EXPECTED as u32 + 10 {
-            im.expect(ImageKey { size: 10, crc });
+            im.expect(ImageKey { size: 10, crc }, 0);
         }
         assert_eq!(im.expected_len(), MAX_EXPECTED);
         // Łączny rozmiar: duże obrazki do MAX_EXPECTED_BYTES.
         let mut big = Images::default();
         for crc in 0..100 {
-            big.expect(ImageKey {
-                size: MAX_IMAGE,
-                crc,
-            });
+            big.expect(
+                ImageKey {
+                    size: MAX_IMAGE,
+                    crc,
+                },
+                0,
+            );
         }
         assert_eq!(
             big.expected_len() as u64,
@@ -631,54 +700,98 @@ mod tests {
         );
     }
 
+    /// Prośba z kolejką: obrazek zapominany dopiero po [`Images::sent`].
+    fn answer(im: &mut Images, from: u32, key: ImageKey) -> bool {
+        let ok = im.request(from, key, 0).is_some();
+        if ok {
+            im.sent(from, key);
+        }
+        ok
+    }
+
     #[test]
     fn shared_image_once_per_member() {
         let mut im = Images::default();
-        let key = im.register_shared("k.gif", b"GIF89a".to_vec()).unwrap();
-        assert!(im.request(1, key).is_some());
-        assert!(im.request(1, key).is_none());
-        assert!(im.request(2, key).is_some());
+        let key = im.register_shared("k.gif", b"GIF89a".to_vec(), 0).unwrap();
+        assert!(answer(&mut im, 1, key));
+        assert!(!answer(&mut im, 1, key));
+        assert!(answer(&mut im, 2, key));
     }
 
     #[test]
-    fn register_limits() {
+    fn register_limits_and_eviction() {
         let mut im = Images::default();
-        assert!(im.register("a", Vec::new()).is_none());
-        assert!(im.register("a", vec![0; MAX_IMAGE as usize + 1]).is_none());
+        assert!(im.register("a", Vec::new(), 0).is_none());
+        assert!(
+            im.register("a", vec![0; MAX_IMAGE as usize + 1], 0)
+                .is_none()
+        );
         for n in 0..MAX_OWN as u32 {
-            assert!(im.register("a", n.to_le_bytes().to_vec()).is_some());
+            assert!(
+                im.register("a", n.to_le_bytes().to_vec(), u64::from(n))
+                    .is_some()
+            );
         }
-        assert!(im.register("a", vec![9; 9]).is_none());
-        assert!(im.register("a", 0u32.to_le_bytes().to_vec()).is_some());
+        // Pełno – najstarszy (0) ustępuje nowemu.
+        let new = im.register("a", vec![9; 9], 100).unwrap();
+        assert_eq!(im.own.len(), MAX_OWN);
+        assert!(
+            im.request(1, ImageKey::of(&0u32.to_le_bytes()), 100)
+                .is_none()
+        );
+        assert!(im.request(1, new, 100).is_some());
+        // Więcej niż MAX_OWN w jednej wiadomości – nic.
+        let many: Vec<(String, Vec<u8>)> = (0..=MAX_OWN as u32)
+            .map(|n| ("x".to_owned(), (n + 1000).to_le_bytes().to_vec()))
+            .collect();
+        assert!(im.register_many(many, false, 100).is_none());
+        assert!(im.register_many(Vec::new(), false, 100).is_none());
+        let two = vec![("x".into(), vec![1; 9]), ("y".into(), vec![2; 9])];
+        assert_eq!(im.register_many(two, true, 100).map(|k| k.len()), Some(2));
     }
 
     #[test]
-    fn register_many_all_or_nothing() {
+    fn own_and_expected_images_expire() {
         let mut im = Images::default();
-        for n in 0..MAX_OWN as u32 - 1 {
-            assert!(im.register("a", n.to_le_bytes().to_vec()).is_some());
-        }
-        // Dwa nowe przy jednym wolnym miejscu – żaden nie zapisany.
-        let two = vec![("x".into(), vec![1; 9]), ("y".into(), vec![2; 9])];
-        assert!(im.register_many(two, false).is_none());
-        assert_eq!(im.own.len(), MAX_OWN - 1);
-        // Już znany i jeden nowy – mieszczą się.
-        let ok = vec![
-            ("x".into(), 0u32.to_le_bytes().to_vec()),
-            ("y".into(), vec![2; 9]),
-        ];
-        assert_eq!(im.register_many(ok, true).map(|k| k.len()), Some(2));
-        assert!(im.register_many(Vec::new(), false).is_none());
+        let key = im.register("a.png", vec![1; 10], 0).unwrap();
+        assert!(im.request(5, key, OWN_TTL_MS - 1).is_some());
+        assert!(im.request(5, key, OWN_TTL_MS).is_none());
+        im.prune(OWN_TTL_MS);
+        assert!(im.own.is_empty());
+        // Oczekiwany: porcja odnawia czas, cisza dłuższa niż EXPECTED_TTL_MS – zapomniany.
+        let data = vec![7u8; 30];
+        let k = ImageKey::of(&data);
+        im.expect(k, 0);
+        assert!(im.part(k, Some("x".into()), &data[..10], 1000).is_none());
+        assert!(
+            im.part(k, None, &data[10..20], 1000 + EXPECTED_TTL_MS)
+                .is_none()
+        );
+        assert_eq!(im.expected_len(), 0);
+        im.expect(k, 0);
+        im.expect(ImageKey { size: 5, crc: 1 }, EXPECTED_TTL_MS);
+        assert_eq!(im.expected_len(), 1);
+    }
+
+    #[test]
+    fn request_keeps_image_until_sent() {
+        let mut im = Images::default();
+        let key = im.register("p.gif", b"GIF89a....".to_vec(), 0).unwrap();
+        // Kolejka pełna (sent nie wywołane) – obrazek zostaje do następnej prośby.
+        assert!(im.request(9, key, 0).is_some());
+        assert!(im.request(9, key, 0).is_some());
+        im.sent(9, key);
+        assert!(im.request(9, key, 0).is_none());
     }
 
     #[test]
     fn requests_answered_once() {
         let mut imgs = Images::default();
-        let key = imgs.register("p.gif", b"GIF89a....".to_vec()).unwrap();
+        let key = imgs.register("p.gif", b"GIF89a....".to_vec(), 0).unwrap();
         let req = image_request(9, key);
         let r = parse(&req[8 + 13..]);
         assert_eq!(r.image_request, Some(key));
-        assert!(imgs.request(9, key).is_some());
-        assert!(imgs.request(9, key).is_none());
+        assert!(answer(&mut imgs, 9, key));
+        assert!(!answer(&mut imgs, 9, key));
     }
 }

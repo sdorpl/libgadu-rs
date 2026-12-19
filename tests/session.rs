@@ -440,6 +440,57 @@ fn image_parts_are_rate_limited() {
     );
 }
 
+fn ask_image(s: &mut Session, from: u32, key: gadu::richtext::ImageKey, now: u64) {
+    let mut req = vec![gadu::richtext::BLOCK_IMAGE_REQUEST];
+    req.extend_from_slice(&key.size.to_le_bytes());
+    req.extend_from_slice(&key.crc.to_le_bytes());
+    let mut w = Writer::default();
+    w.bytes(1, &proto_uin(from))
+        .varint(2, 8)
+        .varint(3, 9)
+        .bytes(7, &req)
+        .fixed64(9, 77);
+    s.receive(&frame(server::TEXT, &w.0), now);
+}
+
+/// Prośba przy pełnej kolejce porcji – obrazek zostaje, kolejna prośba po opróżnieniu kolejki
+/// go dostaje.
+#[test]
+fn image_kept_when_queue_is_full() {
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    let mut keys = Vec::new();
+    for n in 0..9u8 {
+        let mut d = b"GIF89a".to_vec();
+        d.extend(std::iter::repeat_n(
+            n,
+            gadu::richtext::MAX_IMAGE as usize - 6,
+        ));
+        keys.push(s.send_image(55, "", &format!("{n}.gif"), d).unwrap().1);
+    }
+    drain(&mut s);
+    for key in &keys {
+        ask_image(&mut s, 55, *key, 10);
+    }
+    let sent = |s: &mut Session| {
+        events(s)
+            .into_iter()
+            .filter(|e| matches!(e, Event::ImageSent { .. }))
+            .count()
+    };
+    let first = sent(&mut s);
+    assert!(first < 9, "{first}");
+    // Kolejka opróżniona – obrazek bez miejsca wciąż czeka na prośbę.
+    let mut now = 10;
+    while s.queued_image_packets() > 0 {
+        now = s.next_timeout().unwrap();
+        s.tick(now);
+        drain(&mut s);
+    }
+    ask_image(&mut s, 55, keys[8], now);
+    assert_eq!(sent(&mut s), 1);
+}
+
 #[test]
 fn formatted_and_conference_image() {
     use gadu::richtext::{Format, ImageKey, flag, parse};

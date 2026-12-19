@@ -142,16 +142,20 @@ blok 4 – prośba o obrazek, bloki 5/6 – porcje obrazka (5 z nazwą pliku w C
 od razu prosi o każdy obrazek zapowiedziany w odebranej wiadomości (do 1 MiB, bez limitu liczby), wiadomość
 pokazuje od razu, a obrazki dokłada, gdy przyjdą; własnych obrazków tą drogą nie wysyła (idą przez Dysk GG).
 Biblioteka czeka najwyżej na `MAX_EXPECTED` (256) obrazków naraz, razem do `MAX_EXPECTED_BYTES` (64 MiB)
-– granica pamięci na dane z sieci. Własne obrazki odsyła na prośbę porcjami po 1900 B (pierwsza krótsza
+– granica pamięci na dane z sieci; oczekiwany obrazek bez porcji przez `EXPECTED_TTL_MS` (10 min, czas sesji)
+jest zapominany (`Images::prune` przy `expect` i `Session::tick`). Własne obrazki odsyła na prośbę porcjami po 1900 B (pierwsza krótsza
 o nazwę) **kolejką z ograniczeniem tempa**: najwyżej `IMAGE_BURST` (8) pakietów co `IMAGE_SLOT_MS` (250 ms),
 ok. 60 KB/s, kolejka do `MAX_IMAGE_QUEUE` (32 MiB). Wszystkie porcje kilku dużych obrazków naraz to tysiące
 pakietów `SEND_MSG` – serwer zrywa wtedy połączenie, a ping utknięty za nimi budzi strażnika. Zegar kolejki
 podaje `Session::next_timeout`, porcje wypuszcza `Session::tick`. Własny obrazek – `Session::send_image` (osoba) i `send_conference_image` (konferencja): tekst (pusty – spacja
 nierozdzielająca), XHTML `<img name="<crc><rozmiar>">` i blok 2 z zapowiedzią (bajty 0x09 0x01 jak libgadu); dane
-wychodzą na prośbę – w rozmowie raz, w konferencji raz każdemu uczestnikowi (do końca sesji).
+wychodzą na prośbę – w rozmowie raz, w konferencji raz każdemu uczestnikowi. Własny obrazek czeka na prośbę
+`OWN_TTL_MS` (15 min) – potem jest zapominany; ponad `MAX_OWN` (64) czekających najstarszy ustępuje nowemu.
+Obrazek do osoby jest zapominany dopiero, gdy jego porcje zmieszczą się w kolejce (`Images::request` niczego
+nie zmienia, `Images::sent` po udanym dodaniu) – przy pełnej kolejce rozmówca może poprosić ponownie.
 Kilka obrazków w jednej wiadomości (album) – `Session::send_images` (osoba albo konferencja): zapowiedzi
 wszystkich za tekstem, w kolejności (kilka `<img name>` i wpisów bloku 2 na tej samej pozycji); obrazki
-zapisane wszystkie albo żaden (pusty, za duży albo ponad limit 64 własnych czekających – nic nie idzie).
+zapisane wszystkie albo żaden (pusty albo za duży – nic nie idzie).
 
 **Wysyłanie własnych obrazków jak klient GG – `services::outbox::Outbox`.** Klient GG na Androida każdy
 własny plik, także zdjęcie, wysyła przez Dysk GG: `PUT /me/sfpfile/OUTBOX/<nazwa>`, `PUT /me/publink`, potem
