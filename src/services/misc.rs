@@ -2,7 +2,8 @@
 //! z serwera, biblioteka przekazuje go bez interpretacji):
 //!
 //! - archiwum rozmów (`aolUrl`): `conversationsInfo`, `initIndex`, `conversations`,
-//!   `interlocutors`, `search`, `lastMessages`, `initView` i usuwanie;
+//!   `interlocutors`, `search`, `lastMessages`, `initView` i usuwanie (historia rozmowy
+//!   z odczytem odpowiedzi – [`super::archive`]);
 //! - ostatnie rozmowy (`conversationsUrl`): `lastConversations`, `lastConversation`;
 //! - powiadomienia (`notificationsUrl`): `POST /state/uin,<numer>` (`id`, `state`);
 //!   szablony (`notificationsTemplatesUrl`): `GET lang,pl`;
@@ -389,6 +390,59 @@ pub fn gallery_list(urls: &Urls, token: &Token, uin: Option<u32>) -> Option<Http
     )
 }
 
+/// Zdjęcie z galerii profilu ([`parse_gallery`]); obrazek – [`gallery_image_url`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GalleryPhoto {
+    pub uuid: String,
+    pub description: String,
+    pub visible: bool,
+    pub verified: bool,
+    /// Szerokość i wysokość w pikselach (0 – nieznane).
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Najwięcej zdjęć czytanych z listy galerii.
+pub const MAX_GALLERY: usize = 256;
+
+/// Odpowiedź na [`gallery_list`]; zdjęcia bez poprawnego identyfikatora są pomijane,
+/// `None` – nie lista galerii.
+pub fn parse_gallery(body: &[u8]) -> Option<Vec<GalleryPhoto>> {
+    let v = super::json(body)?;
+    let photos = v.get("data")?.as_array()?;
+    Some(
+        photos
+            .iter()
+            .take(MAX_GALLERY)
+            .filter_map(|p| {
+                let uuid = p.get("uuid")?.as_str()?;
+                let ok = (1..=64).contains(&uuid.len())
+                    && uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+                let flag = |k: &str, default| {
+                    p.get(k)
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(default)
+                };
+                let side = |k: &str| {
+                    p.get("resolution")
+                        .and_then(|r| r.get(k))
+                        .and_then(super::number)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(0)
+                };
+                ok.then(|| GalleryPhoto {
+                    uuid: uuid.to_owned(),
+                    description: super::clean(p.get("description"), 1024, true),
+                    visible: flag("visible", true),
+                    verified: flag("verified", false),
+                    width: side("width"),
+                    height: side("height"),
+                })
+            })
+            .collect(),
+    )
+}
+
 pub fn gallery_user(urls: &Urls, token: &Token) -> Option<HttpRequest> {
     Some(HttpRequest::new("GET", urls.url(key::GALLERY, "/api/user")?).token(token))
 }
@@ -602,6 +656,18 @@ mod tests {
                 .ends_with("/settings/user,5/slot,mobile-settings-england")
         );
         assert_eq!(r.encoded_body().unwrap().1, b"im_text_message=ON");
+    }
+
+    #[test]
+    fn gallery() {
+        let body = br#"{"data":[{"uuid":"ab-1","description":"Morze","verified":true,"visible":false,"resolution":{"width":640,"height":"480"}},
+            {"uuid":"../x"},{"uuid":"c"},7]}"#;
+        let g = parse_gallery(body).unwrap();
+        assert_eq!(g.len(), 2);
+        assert_eq!((g[0].width, g[0].height), (640, 480));
+        assert!(g[0].verified && !g[0].visible && g[1].visible);
+        assert_eq!(g[0].description, "Morze");
+        assert_eq!(parse_gallery(br#"{"result":{}}"#), None);
     }
 
     #[test]

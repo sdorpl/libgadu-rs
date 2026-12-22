@@ -300,6 +300,247 @@ pub fn xhtml(text: &str, formats: &[Format], images: &[ImageRef]) -> String {
     out
 }
 
+/// Styl odcinka tekstu – postać wygodna dla programów. Atrybuty GG ([`Format`]) działają od
+/// pozycji do następnego atrybutu, odcinek ma początek i koniec (w znakach tekstu, bez końca).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub color: Option<[u8; 3]>,
+}
+
+impl Span {
+    fn style(&self) -> (bool, bool, bool, Option<[u8; 3]>) {
+        (self.bold, self.italic, self.underline, self.color)
+    }
+
+    fn plain(&self) -> bool {
+        self.style() == (false, false, false, None)
+    }
+}
+
+/// Dopisuje odcinek: puste i bez stylu pomija, przylegający z tym samym stylem łączy.
+fn push_span(out: &mut Vec<Span>, span: Span) {
+    if span.start >= span.end || span.plain() {
+        return;
+    }
+    match out.last_mut() {
+        Some(l) if l.end == span.start && l.style() == span.style() => l.end = span.end,
+        _ => out.push(span),
+    }
+}
+
+/// Czarny to domyślny kolor tekstu klientów na komputer – nie styl (na ciemnym tle programu
+/// byłby nieczytelny).
+fn chosen(color: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    color.filter(|c| *c != [0, 0, 0])
+}
+
+/// Atrybuty wiadomości → odcinki tekstu o długości `len` znaków.
+pub fn spans(formats: &[Format], len: usize) -> Vec<Span> {
+    let mut fs: Vec<&Format> = formats.iter().collect();
+    fs.sort_by_key(|f| f.position);
+    let mut out = Vec::new();
+    for (i, f) in fs.iter().enumerate() {
+        push_span(
+            &mut out,
+            Span {
+                start: usize::from(f.position),
+                end: fs
+                    .get(i + 1)
+                    .map_or(len, |n| usize::from(n.position))
+                    .min(len),
+                bold: f.flags & flag::BOLD != 0,
+                italic: f.flags & flag::ITALIC != 0,
+                underline: f.flags & flag::UNDERLINE != 0,
+                color: chosen(f.color),
+            },
+        );
+    }
+    out
+}
+
+/// Odcinki → atrybuty wiadomości o długości `len` znaków
+/// ([`crate::Session::send_formatted`]). Nachodzące odcinki się sumują (kolor – z ostatniego);
+/// za odcinkiem wraca zwykły tekst. Pozycje ponad zakres pola (65535) – bez stylu.
+pub fn formats(spans: &[Span], len: usize) -> Vec<Format> {
+    let spans: Vec<Span> = spans
+        .iter()
+        .map(|s| Span {
+            end: s.end.min(len),
+            ..*s
+        })
+        .filter(|s| s.start < s.end && !s.plain())
+        .collect();
+    let mut edges: Vec<usize> = spans.iter().flat_map(|s| [s.start, s.end]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut out: Vec<Format> = Vec::new();
+    for at in edges.into_iter().filter(|e| *e < len) {
+        let Ok(position) = u16::try_from(at) else {
+            break;
+        };
+        let mut f = Format {
+            position,
+            flags: 0,
+            color: None,
+        };
+        for s in spans.iter().filter(|s| s.start <= at && at < s.end) {
+            for (on, bit) in [
+                (s.bold, flag::BOLD),
+                (s.italic, flag::ITALIC),
+                (s.underline, flag::UNDERLINE),
+            ] {
+                if on {
+                    f.flags |= bit;
+                }
+            }
+            f.color = s.color.or(f.color);
+        }
+        if f.color.is_some() {
+            f.flags |= flag::COLOR;
+        }
+        if out
+            .last()
+            .is_none_or(|l| (l.flags, l.color) != (f.flags, f.color))
+        {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Kolor CSS: `#rrggbb`, `#rgb`, `rgb(r, g, b)`.
+fn css_color(v: &str) -> Option<[u8; 3]> {
+    if let Some(h) = v.strip_prefix('#') {
+        if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let n = u32::from_str_radix(h, 16).ok()?;
+        return match h.len() {
+            6 => Some([(n >> 16) as u8, (n >> 8) as u8, n as u8]),
+            3 => Some([
+                (n >> 8 & 15) as u8 * 17,
+                (n >> 4 & 15) as u8 * 17,
+                (n & 15) as u8 * 17,
+            ]),
+            _ => None,
+        };
+    }
+    let mut it = v.strip_prefix("rgb(")?.strip_suffix(')')?.split(',');
+    let mut next = || it.next()?.trim().parse::<u8>().ok();
+    let c = [next()?, next()?, next()?];
+    it.next().is_none().then_some(c)
+}
+
+/// Styl ze znacznika XHTML (małymi literami, bez `<>`) nałożony na styl otaczający.
+fn tag_style(mut s: Span, name: &str, tag: &str) -> Span {
+    match name {
+        "b" | "strong" => s.bold = true,
+        "i" | "em" => s.italic = true,
+        "u" => s.underline = true,
+        _ => {}
+    }
+    let css = tag.split_once("style=").and_then(|(_, r)| {
+        let quote = r.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        r[1..].split(quote).next()
+    });
+    for (k, v) in css
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|d| d.split_once(':'))
+    {
+        let v = v.trim();
+        match k.trim() {
+            "font-weight" => {
+                s.bold = v.starts_with("bold") || v.parse::<u16>().is_ok_and(|w| w >= 600);
+            }
+            "font-style" => s.italic = v == "italic" || v == "oblique",
+            "text-decoration" => s.underline |= v.contains("underline"),
+            "color" => s.color = css_color(v),
+            _ => {}
+        }
+    }
+    s
+}
+
+/// Style z postaci XHTML wiadomości (pole 6) dla jej zwykłego tekstu `text`. Gdy tekst z XHTML
+/// jest inny niż `text` (np. ma obrazki), pozycje by nie pasowały – wynik pusty.
+pub fn xhtml_spans(html: &str, text: &str) -> Vec<Span> {
+    const MAX_DEPTH: usize = 64;
+    let mut plain = String::new();
+    let mut count = 0;
+    let mut out = Vec::new();
+    let mut open: Vec<(String, Span)> = Vec::new();
+    let mut rest = html;
+    loop {
+        let (chunk, tail) = rest.split_at(rest.find('<').unwrap_or(rest.len()));
+        if !chunk.is_empty() {
+            let chunk = crate::text::unescape(chunk);
+            let n = chunk.chars().count();
+            let style = open.last().map(|o| o.1).unwrap_or_default();
+            push_span(
+                &mut out,
+                Span {
+                    start: count,
+                    end: count + n,
+                    color: chosen(style.color),
+                    ..style
+                },
+            );
+            count += n;
+            plain.push_str(&chunk);
+        }
+        let Some(end) = tail.find('>') else {
+            if !tail.is_empty() {
+                return Vec::new();
+            }
+            break;
+        };
+        let tag = tail[1..end].to_ascii_lowercase();
+        rest = &tail[end + 1..];
+        let closing = tag.starts_with('/');
+        let name = tag
+            .trim_start_matches('/')
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        if name == "br" || (name == "p" && closing) {
+            plain.push('\n');
+            count += 1;
+        }
+        if closing {
+            if let Some(i) = open.iter().rposition(|o| o.0 == name) {
+                open.truncate(i);
+            }
+        } else if !tag.ends_with('/') && !matches!(name.as_str(), "br" | "img" | "hr") {
+            if open.len() == MAX_DEPTH {
+                return Vec::new();
+            }
+            let outer = open.last().map(|o| o.1).unwrap_or_default();
+            let style = tag_style(outer, &name, &tag);
+            open.push((name, style));
+        }
+    }
+    // Treść wiadomości ma obcięte brzegi (jak w [`crate::session`]) – pozycje liczone bez nich.
+    let same = |s: &str| s.trim().replace('\u{a0}', " ");
+    if same(&plain) != same(text) {
+        return Vec::new();
+    }
+    let lead = |s: &str| s.chars().count() - s.trim_start().chars().count();
+    let (cut, add, len) = (lead(&plain), lead(text), text.chars().count());
+    out.retain_mut(|s| {
+        s.start = s.start.saturating_sub(cut) + add;
+        s.end = (s.end.saturating_sub(cut) + add).min(len);
+        s.start < s.end
+    });
+    out
+}
+
 /// Stary pakiet wiadomości z danymi obrazka: adresat, numer 0, klasa 0x28, bajt 0, dane.
 fn old_message(to: u32, data: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(13 + data.len());
@@ -577,6 +818,95 @@ impl Images {
 mod tests {
     use super::*;
     use crate::packet::Decoder;
+
+    #[test]
+    fn spans_and_formats() {
+        let bold = Span {
+            start: 2,
+            end: 5,
+            bold: true,
+            ..Span::default()
+        };
+        let red = Span {
+            start: 4,
+            end: 8,
+            color: Some([255, 0, 0]),
+            ..Span::default()
+        };
+        let f = formats(&[bold, red], 8);
+        let got: Vec<_> = f.iter().map(|f| (f.position, f.flags, f.color)).collect();
+        assert_eq!(
+            got,
+            [
+                (2, 1, None),
+                (4, 9, Some([255, 0, 0])),
+                (5, 8, Some([255, 0, 0]))
+            ]
+        );
+        // Odcinki rozłączne, w sumie to samo formatowanie.
+        let back = spans(&f, 8);
+        assert_eq!(back.len(), 3);
+        assert_eq!(formats(&back, 8), f);
+        // Przez pakiet: zwykły tekst na początku, koniec odcinka przed końcem tekstu.
+        let f = formats(&[bold], 8);
+        let r = super::parse(&super::attributes(&f, &[]).unwrap());
+        assert_eq!(spans(&r.formats, 8), [bold]);
+        // Czarny, puste i poza tekstem – bez stylu.
+        let black = Format {
+            position: 0,
+            flags: flag::COLOR,
+            color: Some([0, 0, 0]),
+        };
+        assert!(spans(&[black], 5).is_empty());
+        assert!(formats(&[bold], 2).is_empty());
+        assert!(
+            formats(
+                &[Span {
+                    end: 9,
+                    ..Span::default()
+                }],
+                9
+            )
+            .is_empty()
+        );
+        let far = Span {
+            start: 70_000,
+            end: 70_001,
+            bold: true,
+            ..Span::default()
+        };
+        assert!(formats(&[far], 80_000).is_empty());
+    }
+
+    #[test]
+    fn styles_from_xhtml() {
+        let html = "<span style=\"color:#000000; font-family:'Arial'\">a&lt;<b>gr<i>ub</i></b><br/>\
+                    <span style=\"color:#ff0000;text-decoration:underline\">żó</span></span>";
+        let s = xhtml_spans(html, "a<grub\nżó");
+        assert_eq!(s.len(), 3);
+        assert_eq!(
+            (s[0].start, s[0].end, s[0].bold, s[0].italic),
+            (2, 4, true, false)
+        );
+        assert_eq!(
+            (s[1].start, s[1].end, s[1].bold, s[1].italic),
+            (4, 6, true, true)
+        );
+        assert_eq!((s[2].start, s[2].end), (7, 9));
+        assert_eq!((s[2].underline, s[2].color), (true, Some([255, 0, 0])));
+        assert!(xhtml_spans(html, "co innego").is_empty());
+        assert!(xhtml_spans("<b>x", "x").len() == 1);
+        let s2 = xhtml_spans("<span> \n x<b>y</b></span>", "xy");
+        assert_eq!((s2[0].start, s2[0].end), (1, 2));
+        assert!(xhtml_spans("<b>x</b><", "x").is_empty());
+        assert!(xhtml_spans(&"<b>".repeat(100), "").is_empty());
+        // Własny XHTML biblioteki daje te same odcinki.
+        let f = formats(&s, 9);
+        assert_eq!(xhtml_spans(&xhtml("a<grub\nżó", &f, &[]), "a<grub\nżó"), s);
+        assert_eq!(css_color("rgb(1, 2,3)"), Some([1, 2, 3]));
+        assert_eq!(css_color("#f0a"), Some([255, 0, 170]));
+        assert_eq!(css_color("#+12345"), None);
+    }
 
     #[test]
     fn attributes() {

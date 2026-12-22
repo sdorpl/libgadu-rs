@@ -11,6 +11,9 @@ Stan: ✅ zrobione · ◐ częściowo · ☐ do zrobienia · ✖ odrzucone.
 - ✅ Obrazki: odbiór starego formatu (porcje na prośbę), wysyłka jak klient GG na Androida – przez Dysk GG
   (`services::outbox::Outbox`), bez metadanych zdjęć (`media::strip_metadata`, zostaje orientacja).
 - ✅ HTTP na reqwest: utrzymywane połączenia, limity bezczynności, wysyłanie i pobieranie strumieniowe.
+- ✅ Zestaw rozszerzony „GG12” (nazwa robocza, protokół nadal GG 11; opis w `PROTOKOL.md`): odcinki formatowania
+  (`richtext::Span`, `TextMessage::spans`), historia rozmowy z serwera (`services::archive`), lista galerii profilu
+  (`misc::parse_gallery`). ☐ Sprawdzenie na prawdziwym serwerze.
 
 ## Etap C1 – interfejs C (`capi`)
 

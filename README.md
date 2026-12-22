@@ -17,6 +17,10 @@ client 4.39.16 one to one (own code), with additions known from libgadu. License
   GG Drive (file sharing, attachments, downloads), account and new login, profile editing, avatar,
   contact list, archive, notifications, abuse reports, gallery, link previews… – service addresses come
   from the GG client configuration.
+- **Extended set, "GG12"** (our working name – the wire protocol is still GG 11): formatted messages as
+  text spans both ways, conversation history from the server on demand, message deletion also in
+  conferences, removing conference participants, SMS, profile gallery listing. Covered by tests, not yet
+  checked on the real server.
 
 The library never touches the network by itself in the core; tests run against in-memory and local TCP
 servers. Login, session, the random chat and read-only services were checked on the real GG server
@@ -70,6 +74,10 @@ klienta GG na Androida 4.39.16 (kod własny), z uzupełnieniami znanymi z libgad
   publicznych), konto i nowe logowanie, edycja profilu, awatar, lista
   kontaktów, archiwum, powiadomienia, zgłaszanie nadużyć, galeria, podglądy… – adresy z konfiguracji
   klienta GG.
+- **Zestaw rozszerzony „GG12”** (nazwa robocza – protokół sieci to nadal GG 11): formatowanie wiadomości
+  jako odcinki tekstu w obie strony, historia rozmowy z serwera na żądanie, usuwanie wiadomości także
+  w konferencjach, usuwanie uczestników konferencji, SMS, lista galerii profilu. Sprawdzone testami,
+  na prawdziwym serwerze jeszcze nie.
 
 Opis: [`docs/PROTOKOL.md`](docs/PROTOKOL.md) (połączenie, logowanie, stany, wszystkie pakiety
 i potwierdzenia) i [`docs/USLUGI.md`](docs/USLUGI.md) (usługi HTTP, stan sprawdzenia).

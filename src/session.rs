@@ -279,6 +279,18 @@ pub struct TextMessage {
     pub cid: u64,
 }
 
+impl TextMessage {
+    /// Style odcinków [`TextMessage::text`]: z atrybutów wiadomości, a bez nich – z XHTML.
+    pub fn spans(&self) -> Vec<richtext::Span> {
+        let text = self.text.as_deref().unwrap_or_default();
+        let spans = richtext::spans(&self.formats, text.chars().count());
+        match &self.xhtml {
+            Some(html) if spans.is_empty() => richtext::xhtml_spans(html, text),
+            _ => spans,
+        }
+    }
+}
+
 /// Zdarzenia sesji.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -1063,11 +1075,23 @@ impl Session {
         } else {
             t.text.as_ref().map(|s| s.trim().to_owned())
         };
-        let rich = t
+        let mut rich = t
             .rich_text
             .as_deref()
             .map(richtext::parse)
             .unwrap_or_default();
+        // Treść traci białe znaki z początku – pozycje atrybutów przesuwają się razem z nią.
+        let cut = t
+            .text
+            .as_deref()
+            .map_or(0, |s| s.chars().count() - s.trim_start().chars().count());
+        let cut = u16::try_from(cut).unwrap_or(u16::MAX);
+        for f in &mut rich.formats {
+            f.position = f.position.saturating_sub(cut);
+        }
+        for i in &mut rich.images {
+            i.position = i.position.saturating_sub(cut);
+        }
         let peer = t.user.as_ref().and_then(UserId::uin);
         for i in &rich.images {
             self.images.expect(i.key, self.now);

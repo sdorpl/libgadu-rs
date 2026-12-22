@@ -554,6 +554,56 @@ fn formatted_and_conference_image() {
     }
 }
 
+/// Style odebranej wiadomości: z atrybutów (treść z obciętym początkiem) i z samego XHTML.
+#[test]
+fn received_message_spans() {
+    use gadu::richtext::{Span, attributes, formats};
+    let mut s = logged_in(vec![]);
+    drain(&mut s);
+    let bold = Span {
+        start: 3,
+        end: 5,
+        bold: true,
+        ..Span::default()
+    };
+    let mut spans = Vec::new();
+    for (rich, html) in [
+        (attributes(&formats(&[bold], 8), &[]), None),
+        (None, Some("<span> a<b>bc</b>def </span>")),
+    ] {
+        let mut w = Writer::default();
+        w.bytes(1, &proto_uin(61)).varint(2, 8).varint(3, 9);
+        // W atrybutach pozycje liczą się z dwiema spacjami na początku.
+        w.string(
+            5,
+            if html.is_some() {
+                " abcdef"
+            } else {
+                "  abcdef"
+            },
+        );
+        if let Some(h) = html {
+            w.string(6, h);
+        }
+        if let Some(r) = &rich {
+            w.bytes(7, r);
+        }
+        s.receive(&frame(server::TEXT, &w.0), 5);
+        for e in events(&mut s) {
+            if let Event::Message(m) = e {
+                assert_eq!(m.text.as_deref(), Some("abcdef"));
+                spans.push(m.spans());
+            }
+        }
+    }
+    let want = vec![Span {
+        start: 1,
+        end: 3,
+        ..bold
+    }];
+    assert_eq!(spans, [want.clone(), want]);
+}
+
 #[test]
 fn user_agent_names_system() {
     use gadu::session::user_agent_for;

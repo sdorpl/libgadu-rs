@@ -182,7 +182,27 @@ połączenia mimo ograniczenia tempa, a klient GG na Androida nie pokazał ich j
 Formatowanie (wysyłanie – format libgadu, klient GG na Androida go nie wysyła): `send_formatted`,
 `send_conference_formatted`; flagi 0x01 pogrubienie, 0x02 kursywa, 0x04 podkreślenie, 0x08 kolor (RGB). Atrybut
 działa od swojej pozycji (w znakach) do następnego; gdy pierwszy nie stoi na 0, biblioteka dopisuje zwykły tekst na
-0. Pole 6 dostaje odpowiadający XHTML (`<span style>`), pole 7 – blok 2. Biblioteka sprawdza CRC32 i limit 4 MiB, przyjmuje tylko obrazki zapowiedziane w treści.
+0. Pole 6 dostaje odpowiadający XHTML (`<span style>`), pole 7 – blok 2.
+Dla programów wygodniejsze są odcinki `richtext::Span` (początek, koniec, pogrubienie, kursywa, podkreślenie, kolor):
+`richtext::formats` zamienia je na atrybuty, a `TextMessage::spans()` daje je z odebranej wiadomości – z atrybutów,
+a bez nich z XHTML (tylko gdy jego tekst jest taki sam jak treść). Czarny `#000000` to domyślny kolor klientów na
+komputer – nie jest stylem. Przekreślenia GG nie ma. Biblioteka sprawdza CRC32 i limit 4 MiB, przyjmuje tylko obrazki zapowiedziane w treści.
+
+## Zestaw rozszerzony „GG12”
+
+„GG12” to nazwa robocza tej biblioteki i dodatku Hejka GG, **nie wersja protokołu sieci** – połączenie i logowanie to
+nadal GG 11. Obejmuje to, co klienty GG 11 mają ponad rozmowę:
+
+| Co | Gdzie |
+|----|-------|
+| formatowanie wiadomości w obie strony (osoby i konferencje) | `richtext::Span`, `TextMessage::spans`, `send_formatted`, `send_conference_formatted` |
+| historia rozmowy z serwera na żądanie | [`services::archive`](USLUGI.md) |
+| usuwanie wiadomości w rozmowach i konferencjach (0xb1–0xb6) | `delete_text`, `delete_conference_text`, `Event::MessageDeleted` |
+| usunięcie uczestnika konferencji (0x53) | `remove_from_conference` |
+| SMS z bramki | `Event::Sms` |
+| galeria zdjęć profilu – odczyt listy | `services::misc::parse_gallery` |
+
+Stan: zgodne z zachowaniem klienta, sprawdzone testami; na prawdziwym serwerze jeszcze nie.
 
 ## Czego nie ma (względem libgadu)
 
