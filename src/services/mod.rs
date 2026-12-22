@@ -27,8 +27,9 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-/// Najdłuższa odpowiedź usługi czytana przez bibliotekę.
-pub const MAX_REPLY: usize = 4 * 1024 * 1024;
+/// Najdłuższa odpowiedź usługi czytana przez bibliotekę (największe są strony archiwum rozmów
+/// i lista kontaktów).
+pub const MAX_REPLY: usize = 8 * 1024 * 1024;
 /// Najdłuższy token.
 pub const MAX_TOKEN: usize = 4096;
 
